@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidImageAsset(data) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'filename',
+          'mimeType',
+          'extension',
+          'sizeBytes',
+          'width',
+          'height',
+          'storagePath',
+          'downloadUrl',
+          'isFavorite',
+          'storageProvider',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'filename',
+          'mimeType',
+          'extension',
+          'sizeBytes',
+          'width',
+          'height',
+          'storagePath',
+          'downloadUrl',
+          'isFavorite',
+          'storageProvider',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.filename is string
+        && data.filename.size() >= 1
+        && data.filename.size() <= 255
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']
+        && data.extension is string
+        && data.extension.size() >= 2
+        && data.extension.size() <= 10
+        && data.extension.matches('^[a-zA-Z0-9]+$')
+        && data.sizeBytes is int
+        && data.sizeBytes > 0
+        && data.sizeBytes <= 10485760
+        && data.width is int
+        && data.width >= 0
+        && data.width <= 20000
+        && data.height is int
+        && data.height >= 0
+        && data.height <= 20000
+        && data.storagePath is string
+        && data.storagePath.size() >= 1
+        && data.storagePath.size() <= 512
+        && data.downloadUrl is string
+        && data.downloadUrl.size() >= 8
+        && data.downloadUrl.size() <= 2048
+        && data.downloadUrl.matches('^https://.*')
+        && data.isFavorite is bool
+        && data.storageProvider == 'firebase'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 120
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 255
+        && data.photoUrl is string
+        && data.photoUrl.size() <= 1024
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /images/{imageId} {
+      allow get: if isSignedIn() && isValidId(imageId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn()
+        && isValidId(imageId)
+        && isValidImageAsset(incoming())
+        && incoming().id == imageId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(imageId)
+        && isValidImageAsset(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().storagePath == existing().storagePath
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['filename', 'updatedAt'])
+        );
+      allow delete: if isSignedIn() && isValidId(imageId) && existing().ownerId == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoUrl', 'email', 'updatedAt']);
+      allow delete: if false;
+    }
+  }
+}

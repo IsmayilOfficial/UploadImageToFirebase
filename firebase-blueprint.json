@@ -1,0 +1,146 @@
+{
+  "entities": {
+    "ImageAsset": {
+      "title": "ImageAsset",
+      "description": "Metadata for an image uploaded to Firebase Storage by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Document identifier matching the Firestore document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the user who owns this asset."
+        },
+        "filename": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Sanitized original filename."
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"],
+          "description": "Validated image MIME type."
+        },
+        "extension": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 10,
+          "pattern": "^[a-zA-Z0-9]+$",
+          "description": "Normalized file extension."
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "description": "File size in bytes (max 10 MB)."
+        },
+        "width": {
+          "type": "integer",
+          "description": "Image pixel width."
+        },
+        "height": {
+          "type": "integer",
+          "description": "Image pixel height."
+        },
+        "storagePath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Firebase Storage object path."
+        },
+        "downloadUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 2048,
+          "pattern": "^https://.*",
+          "description": "HTTPS download URL from Firebase Storage."
+        },
+        "isFavorite": {
+          "type": "boolean",
+          "description": "Whether the user marked this image as a favorite."
+        },
+        "storageProvider": {
+          "type": "string",
+          "enum": ["firebase"],
+          "description": "Storage backend identifier."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the asset was uploaded."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the metadata was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "filename",
+        "mimeType",
+        "extension",
+        "sizeBytes",
+        "width",
+        "height",
+        "storagePath",
+        "downloadUrl",
+        "isFavorite",
+        "storageProvider",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private profile metadata for the authenticated LumaDrop user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 255
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 1024
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoUrl", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/images/{imageId}": {
+      "schema": { "$ref": "#/entities/ImageAsset" },
+      "description": "User-owned cloud image metadata documents linked to Firebase Storage objects."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-restricted user profile documents."
+    }
+  }
+}

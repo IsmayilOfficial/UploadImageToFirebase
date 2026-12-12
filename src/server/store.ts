@@ -1,0 +1,160 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type { DashboardStats, ImageAsset } from '../types/image';
+import { isValidResourceId } from './validation';
+
+const STORE_ROOT = path.resolve('/tmp', 'lumadrop-studio-store');
+const FILES_DIR = path.join(STORE_ROOT, 'files');
+const INDEX_FILE = path.join(STORE_ROOT, 'index.json');
+const LOCAL_QUOTA_BYTES = 500 * 1024 * 1024; // 500 MB
+
+interface PersistedIndex {
+  successfulUploadsCount: number;
+  images: ImageAsset[];
+}
+
+class LocalStudioStore {
+  private images = new Map<string, ImageAsset>();
+  private successfulUploadsCount = 0;
+
+  constructor() {
+    this.ensureDirs();
+    this.loadIndex();
+  }
+
+  private ensureDirs() {
+    fs.mkdirSync(FILES_DIR, { recursive: true });
+  }
+
+  private resolveSafeFilePath(storageKey: string): string {
+    const resolved = path.resolve(FILES_DIR, storageKey);
+    if (!resolved.startsWith(FILES_DIR + path.sep)) {
+      throw new Error('Invalid storage path traversal');
+    }
+    return resolved;
+  }
+
+  private loadIndex() {
+    try {
+      if (!fs.existsSync(INDEX_FILE)) return;
+      const raw = fs.readFileSync(INDEX_FILE, 'utf-8');
+      const parsed = JSON.parse(raw) as PersistedIndex;
+      if (typeof parsed.successfulUploadsCount === 'number') {
+        this.successfulUploadsCount = parsed.successfulUploadsCount;
+      }
+      if (Array.isArray(parsed.images)) {
+        for (const item of parsed.images) {
+          if (item && isValidResourceId(item.id)) {
+            const filePath = this.resolveSafeFilePath(item.storagePath);
+            if (fs.existsSync(filePath)) {
+              this.images.set(item.id, item);
+            }
+          }
+        }
+      }
+    } catch {
+      this.images.clear();
+    }
+  }
+
+  private persistIndex() {
+    const payload: PersistedIndex = {
+      successfulUploadsCount: this.successfulUploadsCount,
+      images: Array.from(this.images.values()),
+    };
+    fs.writeFileSync(INDEX_FILE, JSON.stringify(payload, null, 2), 'utf-8');
+  }
+
+  public addImage(asset: ImageAsset, buffer: Buffer): ImageAsset {
+    const filePath = this.resolveSafeFilePath(asset.storagePath);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, buffer);
+    this.images.set(asset.id, asset);
+    this.successfulUploadsCount += 1;
+    this.persistIndex();
+    return asset;
+  }
+
+  public getImage(id: string): ImageAsset | undefined {
+    if (!isValidResourceId(id)) return undefined;
+    return this.images.get(id);
+  }
+
+  public getImageBuffer(asset: ImageAsset): Buffer | null {
+    try {
+      const filePath = this.resolveSafeFilePath(asset.storagePath);
+      if (!fs.existsSync(filePath)) return null;
+      return fs.readFileSync(filePath);
+    } catch {
+      return null;
+    }
+  }
+
+  public updateImage(
+    id: string,
+    patch: { isFavorite?: boolean; filename?: string }
+  ): ImageAsset | null {
+    const existing = this.getImage(id);
+    if (!existing) return null;
+
+    const updated: ImageAsset = {
+      ...existing,
+      isFavorite: typeof patch.isFavorite === 'boolean' ? patch.isFavorite : existing.isFavorite,
+      filename: typeof patch.filename === 'string' && patch.filename ? patch.filename : existing.filename,
+      updatedAt: new Date().toISOString(),
+    };
+    this.images.set(id, updated);
+    this.persistIndex();
+    return updated;
+  }
+
+  public deleteImage(id: string): boolean {
+    const existing = this.getImage(id);
+    if (!existing) return false;
+
+    try {
+      const filePath = this.resolveSafeFilePath(existing.storagePath);
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch {
+      // Ignore missing file on disk
+    }
+
+    this.images.delete(id);
+    this.persistIndex();
+    return true;
+  }
+
+  public listImages(): ImageAsset[] {
+    return Array.from(this.images.values()).sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+  }
+
+  public getStats(): DashboardStats {
+    const items = this.listImages();
+    const now = Date.now();
+    const oneDayMs = 24 * 60 * 60 * 1000;
+
+    let totalStorageBytes = 0;
+    let recentUploadsCount = 0;
+
+    for (const item of items) {
+      totalStorageBytes += item.sizeBytes;
+      if (now - new Date(item.createdAt).getTime() <= oneDayMs) {
+        recentUploadsCount += 1;
+      }
+    }
+
+    return {
+      totalImages: items.length,
+      totalStorageBytes,
+      recentUploadsCount,
+      successfulUploadsCount: Math.max(this.successfulUploadsCount, items.length),
+      storageQuotaBytes: LOCAL_QUOTA_BYTES,
+    };
+  }
+}
+
+export const localStudioStore = new LocalStudioStore();

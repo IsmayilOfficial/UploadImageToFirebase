@@ -1,85 +1,297 @@
-import express from 'express';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { localStudioStore } from './src/server/store.ts';
+import {
+  ALLOWED_MIME_TYPES,
+  MAX_FILE_SIZE_BYTES,
+  isValidResourceId,
+  sanitizeFilename,
+  validateImageUpload,
+} from './src/server/validation.ts';
+import type { ImageAsset } from './src/types/image.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-interface StoredImage {
-  data: Buffer;
-  mimeType: string;
-  createdAt: number;
+function readFirebaseConfiguredStatus(): { configured: boolean; projectId: string | null } {
+  try {
+    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(configPath)) {
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
+        projectId?: string;
+        apiKey?: string;
+      };
+      if (parsed.projectId && parsed.apiKey) {
+        return { configured: true, projectId: parsed.projectId };
+      }
+    }
+  } catch {
+    // Ignore parse error
+  }
+  const envProjectId = process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || null;
+  const envApiKey = process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || null;
+  return {
+    configured: Boolean(envProjectId && envApiKey),
+    projectId: envProjectId,
+  };
 }
-
-const MIME_TO_EXT: Record<string, string> = {
-  'image/jpeg': 'jpg',
-  'image/jpg': 'jpg',
-  'image/png': 'png',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-  'image/svg+xml': 'svg',
-  'image/bmp': 'bmp',
-};
-
-// In-memory store replacing FirebaseStorage.getInstance().getReference("Images")
-const imagesStore = new Map<string, StoredImage>();
 
 async function startServer() {
   const app = express();
   const port = 3000;
 
-  app.use(express.json({ limit: '25mb' }));
-
-  app.post('/api/images/upload', (req, res) => {
-    const body = req.body as {
-      mimeType?: string;
-      dataBase64?: string;
-      extension?: string;
-    };
-
-    const mimeType = typeof body?.mimeType === 'string' ? body.mimeType : '';
-    const dataBase64 = typeof body?.dataBase64 === 'string' ? body.dataBase64 : '';
-
-    if (!mimeType.startsWith('image/') || !dataBase64) {
-      res.status(400).json({ error: 'Invalid image payload' });
-      return;
-    }
-
-    const buffer = Buffer.from(dataBase64, 'base64');
-    if (buffer.length === 0) {
-      res.status(400).json({ error: 'Empty image data' });
-      return;
-    }
-
-    const ext =
-      (typeof body.extension === 'string' && body.extension.replace(/[^a-zA-Z0-9]/g, '')) ||
-      MIME_TO_EXT[mimeType.toLowerCase()] ||
-      'png';
-
-    const fileName = `${Date.now()}.${ext}`;
-    const storagePath = `Images/${fileName}`;
-
-    imagesStore.set(fileName, {
-      data: buffer,
-      mimeType,
-      createdAt: Date.now(),
-    });
-
+  app.get('/api/health', (_req, res) => {
+    const fb = readFirebaseConfiguredStatus();
     res.json({
-      path: storagePath,
-      url: `/api/images/${encodeURIComponent(fileName)}`,
+      ok: true,
+      firebaseConfigured: fb.configured,
+      firebaseProjectId: fb.projectId,
+      maxFileSizeBytes: MAX_FILE_SIZE_BYTES,
+      allowedMimeTypes: ALLOWED_MIME_TYPES,
     });
   });
 
-  app.get('/api/images/:name', (req, res) => {
-    const item = imagesStore.get(req.params.name);
-    if (!item) {
+  // Server-side validation endpoint used prior to Firebase Storage upload or testing
+  app.post(
+    '/api/images/validate',
+    express.json({ limit: '1mb' }),
+    (req, res) => {
+      const body = req.body as {
+        mimeType?: string;
+        filename?: string;
+        sizeBytes?: number;
+        headerBase64?: string;
+        width?: number;
+        height?: number;
+      };
+
+      const headerBuffer =
+        typeof body?.headerBase64 === 'string'
+          ? Buffer.from(body.headerBase64, 'base64')
+          : Buffer.alloc(0);
+
+      const result = validateImageUpload({
+        buffer: headerBuffer,
+        declaredMimeType: typeof body?.mimeType === 'string' ? body.mimeType : '',
+        filename: typeof body?.filename === 'string' ? body.filename : '',
+        width: body?.width,
+        height: body?.height,
+        totalSizeBytes: typeof body?.sizeBytes === 'number' ? body.sizeBytes : 0,
+      });
+
+      if (!result.valid) {
+        res.status(result.status).json({ valid: false, error: result.error });
+        return;
+      }
+
+      res.json({
+        valid: true,
+        mimeType: result.mimeType,
+        extension: result.extension,
+        filename: result.filename,
+        sizeBytes: result.sizeBytes,
+        width: result.width,
+        height: result.height,
+      });
+    }
+  );
+
+  // List images and backend statistics for Local Studio Mode
+  app.get('/api/images', (_req, res) => {
+    res.json({
+      images: localStudioStore.listImages(),
+      stats: localStudioStore.getStats(),
+    });
+  });
+
+  // Raw binary upload (supports real XHR progress) OR JSON base64 upload
+  app.post(
+    '/api/images/upload',
+    (req, res, next) => {
+      const contentType = req.headers['content-type'] ?? '';
+      if (contentType.includes('application/json')) {
+        express.json({ limit: '15mb' })(req, res, next);
+      } else {
+        express.raw({
+          type: ['application/octet-stream', 'image/*'],
+          limit: '12mb',
+        })(req, res, next);
+      }
+    },
+    (req, res) => {
+      let buffer: Buffer;
+      let declaredMimeType = '';
+      let rawFilename = '';
+      let width = 0;
+      let height = 0;
+
+      if (Buffer.isBuffer(req.body)) {
+        buffer = req.body;
+        declaredMimeType = String(req.headers['x-file-mime'] ?? req.headers['content-type'] ?? '');
+        const encodedName = String(req.headers['x-file-name'] ?? '');
+        try {
+          rawFilename = encodedName ? decodeURIComponent(encodedName) : '';
+        } catch {
+          rawFilename = encodedName;
+        }
+        width = Number(req.headers['x-image-width'] ?? 0);
+        height = Number(req.headers['x-image-height'] ?? 0);
+      } else {
+        const body = req.body as {
+          mimeType?: string;
+          dataBase64?: string;
+          filename?: string;
+          width?: number;
+          height?: number;
+        };
+        const dataBase64 = typeof body?.dataBase64 === 'string' ? body.dataBase64 : '';
+        buffer = Buffer.from(dataBase64, 'base64');
+        declaredMimeType = typeof body?.mimeType === 'string' ? body.mimeType : '';
+        rawFilename = typeof body?.filename === 'string' ? body.filename : '';
+        width = typeof body?.width === 'number' ? body.width : 0;
+        height = typeof body?.height === 'number' ? body.height : 0;
+      }
+
+      const validation = validateImageUpload({
+        buffer,
+        declaredMimeType,
+        filename: rawFilename,
+        width,
+        height,
+      });
+
+      if (!validation.valid) {
+        res.status(validation.status).json({ error: validation.error });
+        return;
+      }
+
+      const id = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const storagePath = `${id}.${validation.extension}`;
+      const now = new Date().toISOString();
+
+      const asset: ImageAsset = {
+        id,
+        ownerId: 'local-studio',
+        filename: validation.filename,
+        mimeType: validation.mimeType,
+        extension: validation.extension,
+        sizeBytes: validation.sizeBytes,
+        width: validation.width,
+        height: validation.height,
+        storagePath,
+        downloadUrl: `/api/images/${encodeURIComponent(id)}/file`,
+        isFavorite: false,
+        storageProvider: 'local',
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      localStudioStore.addImage(asset, buffer);
+      res.status(201).json({
+        image: asset,
+        stats: localStudioStore.getStats(),
+      });
+    }
+  );
+
+  // Serve image binary safely
+  app.get('/api/images/:id/file', (req, res) => {
+    const id = req.params.id;
+    if (!isValidResourceId(id)) {
+      res.status(400).json({ error: 'Invalid image ID' });
+      return;
+    }
+
+    const asset = localStudioStore.getImage(id);
+    if (!asset) {
       res.status(404).json({ error: 'Image not found' });
       return;
     }
-    res.setHeader('Content-Type', item.mimeType);
-    res.send(item.data);
+
+    const buffer = localStudioStore.getImageBuffer(asset);
+    if (!buffer) {
+      res.status(404).json({ error: 'Image file missing on server' });
+      return;
+    }
+
+    res.setHeader('Content-Type', asset.mimeType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    if (req.query.download === '1') {
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${sanitizeFilename(asset.filename, asset.extension)}"`
+      );
+    }
+    res.send(buffer);
   });
+
+  // Update favorite or filename
+  app.patch('/api/images/:id', express.json({ limit: '64kb' }), (req, res) => {
+    const id = req.params.id;
+    if (!isValidResourceId(id)) {
+      res.status(400).json({ error: 'Invalid image ID' });
+      return;
+    }
+
+    const body = req.body as { isFavorite?: unknown; filename?: unknown };
+    const patch: { isFavorite?: boolean; filename?: string } = {};
+
+    if (typeof body?.isFavorite === 'boolean') {
+      patch.isFavorite = body.isFavorite;
+    }
+    if (typeof body?.filename === 'string') {
+      patch.filename = sanitizeFilename(body.filename);
+    }
+
+    const updated = localStudioStore.updateImage(id, patch);
+    if (!updated) {
+      res.status(404).json({ error: 'Image not found' });
+      return;
+    }
+
+    res.json({ image: updated, stats: localStudioStore.getStats() });
+  });
+
+  // Delete image
+  app.delete('/api/images/:id', (req, res) => {
+    const id = req.params.id;
+    if (!isValidResourceId(id)) {
+      res.status(400).json({ error: 'Invalid image ID' });
+      return;
+    }
+
+    const deleted = localStudioStore.deleteImage(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Image not found' });
+      return;
+    }
+
+    res.json({ deleted: true, stats: localStudioStore.getStats() });
+  });
+
+  // Centralized error handler for Express payload errors (e.g., PayloadTooLargeError)
+  app.use(
+    (
+      err: { status?: number; type?: string; message?: string },
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err?.type === 'entity.too.large' || err?.status === 413) {
+        res.status(413).json({ error: 'Upload exceeds maximum allowed payload size (10 MB).' });
+        return;
+      }
+      if (err) {
+        res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+        return;
+      }
+      next();
+    }
+  );
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
@@ -97,11 +309,11 @@ async function startServer() {
   }
 
   app.listen(port, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${port}`);
+    console.log(`LumaDrop server listening on http://0.0.0.0:${port}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start server:', err);
+  console.error('Failed to start LumaDrop server:', err);
   process.exit(1);
 });
