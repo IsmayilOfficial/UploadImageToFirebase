@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { crc32, createZipBytes } from '../src/lib/zip.ts';
 import {
   MAX_FILE_SIZE_BYTES,
   detectImageFormatFromBuffer,
   isValidResourceId,
+  sanitizeAlbumName,
   sanitizeFilename,
+  sanitizeTags,
   validateImageUpload,
 } from '../src/server/validation.ts';
 
@@ -80,3 +83,55 @@ test('sanitizeFilename and isValidResourceId guard path safety', () => {
   assert.equal(isValidResourceId('img_123-abc'), true);
   assert.equal(isValidResourceId('../etc/passwd'), false);
 });
+
+test('sanitizeAlbumName normalizes unsafe characters and defaults empty names to Unsorted', () => {
+  assert.equal(sanitizeAlbumName(''), 'Unsorted');
+  assert.equal(sanitizeAlbumName(null), 'Unsorted');
+  assert.equal(sanitizeAlbumName('  Studio / Shots <2026>  '), 'Studio Shots 2026');
+  assert.equal(sanitizeAlbumName('A'.repeat(90)).length, 60);
+});
+
+test('sanitizeTags deduplicates, lowercases, strips # prefixes, and caps at 10 tags', () => {
+  const tags = sanitizeTags([
+    '#Camera',
+    'camera',
+    '  Studio Shot ',
+    't3',
+    't4',
+    't5',
+    't6',
+    't7',
+    't8',
+    't9',
+    't10',
+    't11',
+  ]);
+  assert.deepEqual(tags, ['camera', 'studio-shot', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10']);
+  assert.deepEqual(sanitizeTags('#Hero, DARK, #hero'), ['hero', 'dark']);
+});
+
+test('crc32 and createZipBytes produce a valid ZIP archive with deduplicated filenames', () => {
+  // Standard IEEE 802.3 CRC-32 check vector: "123456789" -> 0xcbf43926
+  const checkVector = new TextEncoder().encode('123456789');
+  assert.equal(crc32(checkVector), 0xcbf43926);
+
+  const zipBytes = createZipBytes([
+    { name: 'shot.png', data: new Uint8Array(PNG_HEADER), modifiedAt: new Date('2026-01-15T10:00:00Z') },
+    { name: 'shot.png', data: new Uint8Array(WEBP_HEADER), modifiedAt: new Date('2026-01-15T10:05:00Z') },
+  ]);
+
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  // Local File Header signature PK\x03\x04
+  assert.equal(view.getUint32(0, true), 0x04034b50);
+  // End of Central Directory signature PK\x05\x06 at tail (22 bytes)
+  const eocdOffset = zipBytes.length - 22;
+  assert.equal(view.getUint32(eocdOffset, true), 0x06054b50);
+  assert.equal(view.getUint16(eocdOffset + 8, true), 2);
+  assert.equal(view.getUint16(eocdOffset + 10, true), 2);
+
+  // Verify deduplicated filename appears in archive
+  const archiveText = new TextDecoder().decode(zipBytes);
+  assert.equal(archiveText.includes('shot.png'), true);
+  assert.equal(archiveText.includes('shot (2).png'), true);
+});
+

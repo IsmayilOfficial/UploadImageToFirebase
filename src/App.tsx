@@ -12,7 +12,7 @@ import {
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header } from './components/Header';
-import { Sidebar } from './components/Sidebar';
+import { Sidebar, type AlbumSummary } from './components/Sidebar';
 import { ToastContainer, type ToastMessage } from './components/ToastContainer';
 import { StatsGrid } from './features/dashboard/StatsGrid';
 import { ImageGallery } from './features/gallery/ImageGallery';
@@ -29,13 +29,20 @@ import {
   signOutUser,
   testFirestoreConnection,
 } from './lib/firebase';
+import { prepareImageForUpload } from './lib/imageOptimizer';
 import {
+  batchAddTags,
+  batchDeleteAssets,
+  batchSetAlbum,
   computeStatsFromAssets,
   deleteAsset,
-  extractImageDimensions,
+  exportAssetsAsZip,
   fetchLocalLibrary,
+  normalizeClientAlbum,
+  normalizeClientTags,
   renameAsset,
   toggleFavoriteAsset,
+  updateAssetOrganization,
   uploadToFirebaseCloud,
   uploadToLocalStudio,
 } from './services/imageService';
@@ -48,6 +55,7 @@ import type {
   LayoutMode,
   SortOption,
   StorageProvider,
+  UploadOptimizationOptions,
   UploadQueueItem,
   ViewSection,
 } from './types/image';
@@ -80,7 +88,6 @@ function StudioApp() {
     'connected' | 'offline' | 'unconfigured'
   >('unconfigured');
 
-  // Default to local mode until user signs into Firebase Auth, then automatically switch to firebase
   const [storageMode, setStorageMode] = useState<StorageProvider>('local');
 
   const [localImages, setLocalImages] = useState<ImageAsset[]>([]);
@@ -93,11 +100,24 @@ function StudioApp() {
 
   const [queue, setQueue] = useState<UploadQueueItem[]>([]);
   const [autoUpload, setAutoUpload] = useState(true);
+  const [optimization, setOptimization] = useState<UploadOptimizationOptions>({
+    enabled: false,
+    quality: 0.88,
+    maxDimension: 0,
+  });
+  const [targetAlbum, setTargetAlbum] = useState('Unsorted');
+  const [targetTagsInput, setTargetTagsInput] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [layout, setLayout] = useState<LayoutMode>('grid');
   const [sortBy, setSortBy] = useState<SortOption>('date-desc');
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all');
+  const [albumFilter, setAlbumFilter] = useState<string>('all');
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [zipExporting, setZipExporting] = useState(false);
+  const [pendingBatchDelete, setPendingBatchDelete] = useState(false);
 
   const [selectedImage, setSelectedImage] = useState<ImageAsset | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ImageAsset | null>(null);
@@ -168,7 +188,13 @@ function StudioApp() {
     setLocalLoading(true);
     try {
       const data = await fetchLocalLibrary();
-      setLocalImages(data.images);
+      setLocalImages(
+        data.images.map((img) => ({
+          ...img,
+          album: img.album || 'Unsorted',
+          tags: Array.isArray(img.tags) ? img.tags : [],
+        }))
+      );
       setLocalStats(data.stats);
     } catch (error) {
       pushToast(
@@ -217,6 +243,8 @@ function StudioApp() {
             storagePath: String(data.storagePath ?? ''),
             downloadUrl: String(data.downloadUrl ?? ''),
             isFavorite: Boolean(data.isFavorite),
+            album: typeof data.album === 'string' && data.album ? data.album : 'Unsorted',
+            tags: Array.isArray(data.tags) ? data.tags.map(String) : [],
             storageProvider: 'firebase',
             createdAt: timestampToIso(data.createdAt),
             updatedAt: timestampToIso(data.updatedAt),
@@ -234,7 +262,6 @@ function StudioApp() {
     return unsubscribe;
   }, [authReady, user, storageMode]);
 
-  // Revoke any dangling queue preview object URLs on unmount
   useEffect(() => {
     return () => {
       queue.forEach((item) => URL.revokeObjectURL(item.previewUrl));
@@ -251,7 +278,28 @@ function StudioApp() {
     return localStats;
   }, [storageMode, user, firebaseImages, firebaseSuccessfulCount, localStats]);
 
-  // Keep selectedImage synced with updates (favorite, rename)
+  // Albums summary derived from active library
+  const albumSummaries: AlbumSummary[] = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const img of activeImages) {
+      const name = img.album || 'Unsorted';
+      map.set(name, (map.get(name) ?? 0) + 1);
+    }
+    return Array.from(map.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => {
+        if (a.name === 'Unsorted') return 1;
+        if (b.name === 'Unsorted') return -1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [activeImages]);
+
+  const availableAlbumNames = useMemo(
+    () => albumSummaries.map((a) => a.name),
+    [albumSummaries]
+  );
+
+  // Keep selectedImage synced with updates
   useEffect(() => {
     if (!selectedImage) return;
     const fresh = activeImages.find((img) => img.id === selectedImage.id);
@@ -259,6 +307,22 @@ function StudioApp() {
       setSelectedImage(fresh);
     }
   }, [activeImages, selectedImage]);
+
+  // Prune selection IDs that no longer exist
+  useEffect(() => {
+    if (selectedIds.size === 0) return;
+    const activeIdSet = new Set(activeImages.map((i) => i.id));
+    let changed = false;
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (activeIdSet.has(id)) {
+        next.add(id);
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) setSelectedIds(next);
+  }, [activeImages, selectedIds]);
 
   const handleSignIn = useCallback(async () => {
     if (!isFirebaseConfigured) {
@@ -286,6 +350,7 @@ function StudioApp() {
     await signOutUser();
     setStorageMode('local');
     setFirebaseImages([]);
+    setSelectedIds(new Set());
     pushToast('info', 'Signed out', 'Switched to Local Studio Server mode.');
   }, [pushToast]);
 
@@ -327,6 +392,8 @@ function StudioApp() {
             item.file,
             item.width,
             item.height,
+            item.album,
+            item.tags,
             user,
             (pct) => {
               setQueue((prev) =>
@@ -342,6 +409,8 @@ function StudioApp() {
             item.file,
             item.width,
             item.height,
+            item.album,
+            item.tags,
             (pct) => {
               setQueue((prev) =>
                 prev.map((q) =>
@@ -367,7 +436,7 @@ function StudioApp() {
         pushNotification(
           'success',
           `Uploaded ${uploaded.filename}`,
-          `Stored in ${uploaded.storageProvider === 'firebase' ? 'Firebase Cloud' : 'Local Studio Server'}`
+          `Album: ${uploaded.album} · ${uploaded.storageProvider === 'firebase' ? 'Firebase Cloud' : 'Local Studio Server'}`
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Upload failed';
@@ -390,19 +459,26 @@ function StudioApp() {
       const files = Array.from(fileList);
       if (files.length === 0) return;
 
+      const resolvedAlbum = normalizeClientAlbum(targetAlbum);
+      const resolvedTags = normalizeClientTags(targetTagsInput.split(','));
+
       const prepared: UploadQueueItem[] = await Promise.all(
-        files.map(async (file) => {
-          const previewUrl = URL.createObjectURL(file);
-          const dims = await extractImageDimensions(file);
+        files.map(async (rawFile) => {
+          const opt = await prepareImageForUpload(rawFile, optimization);
+          const previewUrl = URL.createObjectURL(opt.file);
           return {
             localId: `${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
-            file,
+            file: opt.file,
             previewUrl,
-            filename: file.name,
-            mimeType: file.type || 'application/octet-stream',
-            sizeBytes: file.size,
-            width: dims.width,
-            height: dims.height,
+            filename: opt.file.name,
+            mimeType: opt.file.type || 'application/octet-stream',
+            sizeBytes: opt.file.size,
+            originalSizeBytes: opt.originalSizeBytes,
+            width: opt.width,
+            height: opt.height,
+            optimizedToWebP: opt.optimizedToWebP,
+            album: resolvedAlbum,
+            tags: resolvedTags,
             progress: 0,
             status: 'queued' as const,
           };
@@ -417,7 +493,7 @@ function StudioApp() {
         }
       }
     },
-    [autoUpload, runUploadForItem]
+    [autoUpload, optimization, targetAlbum, targetTagsInput, runUploadForItem]
   );
 
   const handleUploadSingle = useCallback(
@@ -504,19 +580,45 @@ function StudioApp() {
     [pushToast]
   );
 
+  const handleUpdateOrganization = useCallback(
+    async (asset: ImageAsset, patch: { album?: string; tags?: string[] }) => {
+      try {
+        const updated = await updateAssetOrganization(asset, patch);
+        if (asset.storageProvider === 'local') {
+          setLocalImages((prev) => prev.map((img) => (img.id === asset.id ? updated : img)));
+        }
+        pushToast('success', 'Updated asset details', updated.filename);
+      } catch (error) {
+        pushToast(
+          'error',
+          'Update failed',
+          error instanceof Error ? error.message : 'Request failed'
+        );
+      }
+    },
+    [pushToast]
+  );
+
+  const handleCopyText = useCallback(
+    async (text: string, label: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        pushToast('success', `${label} copied`);
+      } catch {
+        pushToast('info', label, text);
+      }
+    },
+    [pushToast]
+  );
+
   const handleCopyUrl = useCallback(
     async (asset: ImageAsset) => {
       const url = asset.downloadUrl.startsWith('http')
         ? asset.downloadUrl
         : `${window.location.origin}${asset.downloadUrl}`;
-      try {
-        await navigator.clipboard.writeText(url);
-        pushToast('success', 'Image URL copied', asset.filename);
-      } catch {
-        pushToast('info', 'Copy URL', url);
-      }
+      await handleCopyText(url, `URL for ${asset.filename}`);
     },
-    [pushToast]
+    [handleCopyText]
   );
 
   const handleDownload = useCallback((asset: ImageAsset) => {
@@ -533,7 +635,130 @@ function StudioApp() {
     document.body.removeChild(anchor);
   }, []);
 
+  const handleToggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const selectedAssets = useMemo(
+    () => activeImages.filter((img) => selectedIds.has(img.id)),
+    [activeImages, selectedIds]
+  );
+
+  const handleBatchSetAlbum = useCallback(
+    async (album: string) => {
+      if (selectedAssets.length === 0) return;
+      try {
+        const res = await batchSetAlbum(selectedAssets, album);
+        if (res.updated) {
+          const map = new Map(res.updated.map((u) => [u.id, u]));
+          setLocalImages((prev) => prev.map((img) => map.get(img.id) ?? img));
+        }
+        if (res.stats) setLocalStats(res.stats);
+        pushToast(
+          'success',
+          `Moved ${selectedAssets.length} item(s) to "${normalizeClientAlbum(album)}"`
+        );
+      } catch (error) {
+        pushToast(
+          'error',
+          'Batch album update failed',
+          error instanceof Error ? error.message : 'Request failed'
+        );
+      }
+    },
+    [selectedAssets, pushToast]
+  );
+
+  const handleBatchAddTags = useCallback(
+    async (tagsInput: string) => {
+      if (selectedAssets.length === 0) return;
+      const tags = tagsInput.split(',');
+      try {
+        const res = await batchAddTags(selectedAssets, tags);
+        if (res.updated) {
+          const map = new Map(res.updated.map((u) => [u.id, u]));
+          setLocalImages((prev) => prev.map((img) => map.get(img.id) ?? img));
+        }
+        if (res.stats) setLocalStats(res.stats);
+        pushToast('success', `Tagged ${selectedAssets.length} item(s)`);
+      } catch (error) {
+        pushToast(
+          'error',
+          'Batch tag update failed',
+          error instanceof Error ? error.message : 'Request failed'
+        );
+      }
+    },
+    [selectedAssets, pushToast]
+  );
+
+  const handleBatchExportZip = useCallback(async () => {
+    if (selectedAssets.length === 0) return;
+    setZipExporting(true);
+    try {
+      const archiveName = await exportAssetsAsZip(selectedAssets);
+      pushToast(
+        'success',
+        `Exported ${selectedAssets.length} image(s)`,
+        archiveName
+      );
+    } catch (error) {
+      pushToast(
+        'error',
+        'ZIP export failed',
+        error instanceof Error ? error.message : 'Unable to create archive'
+      );
+    } finally {
+      setZipExporting(false);
+    }
+  }, [selectedAssets, pushToast]);
+
   const handleConfirmDelete = useCallback(async () => {
+    if (pendingBatchDelete) {
+      setDeleting(true);
+      try {
+        const idsToRemove = new Set(selectedAssets.map((a) => a.id));
+        await batchDeleteAssets(selectedAssets);
+        if (selectedAssets.some((a) => a.storageProvider === 'local')) {
+          await refreshLocalLibrary();
+        }
+        setQueue((prev) => {
+          prev.forEach((q) => {
+            if (q.uploadedAsset && idsToRemove.has(q.uploadedAsset.id)) {
+              URL.revokeObjectURL(q.previewUrl);
+            }
+          });
+          return prev.filter(
+            (q) => !q.uploadedAsset || !idsToRemove.has(q.uploadedAsset.id)
+          );
+        });
+        if (selectedImage && idsToRemove.has(selectedImage.id)) {
+          setSelectedImage(null);
+        }
+        setSelectedIds(new Set());
+        setPendingBatchDelete(false);
+        pushToast('success', `Deleted ${idsToRemove.size} image(s)`);
+        pushNotification('info', `Deleted ${idsToRemove.size} image(s)`, 'Removed from storage');
+      } catch (error) {
+        pushToast(
+          'error',
+          'Batch delete failed',
+          error instanceof Error ? error.message : 'Unable to delete selected images'
+        );
+      } finally {
+        setDeleting(false);
+      }
+      return;
+    }
+
     if (!pendingDelete) return;
     setDeleting(true);
     try {
@@ -564,7 +789,15 @@ function StudioApp() {
     } finally {
       setDeleting(false);
     }
-  }, [pendingDelete, selectedImage, refreshLocalLibrary, pushToast, pushNotification]);
+  }, [
+    pendingBatchDelete,
+    selectedAssets,
+    pendingDelete,
+    selectedImage,
+    refreshLocalLibrary,
+    pushToast,
+    pushNotification,
+  ]);
 
   const recentThreshold = Date.now() - 24 * 60 * 60 * 1000;
   const counts = useMemo(
@@ -579,7 +812,7 @@ function StudioApp() {
   );
 
   const filteredImages = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase().replace(/^#/, '');
     const list = activeImages.filter((img) => {
       if (activeView === 'favorites' && !img.isFavorite) return false;
       if (
@@ -588,7 +821,18 @@ function StudioApp() {
       ) {
         return false;
       }
-      if (q && !img.filename.toLowerCase().includes(q)) return false;
+      if (albumFilter !== 'all' && (img.album || 'Unsorted') !== albumFilter) {
+        return false;
+      }
+      if (tagFilter && !img.tags.includes(tagFilter)) {
+        return false;
+      }
+      if (q) {
+        const matchesName = img.filename.toLowerCase().includes(q);
+        const matchesTag = img.tags.some((t) => t.includes(q));
+        const matchesAlbum = (img.album || '').toLowerCase().includes(q);
+        if (!matchesName && !matchesTag && !matchesAlbum) return false;
+      }
       if (formatFilter !== 'all') {
         const mimeMatch =
           formatFilter === 'jpeg'
@@ -614,13 +858,25 @@ function StudioApp() {
           return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       }
     });
-  }, [activeImages, activeView, searchQuery, formatFilter, sortBy, recentThreshold]);
+  }, [
+    activeImages,
+    activeView,
+    albumFilter,
+    tagFilter,
+    searchQuery,
+    formatFilter,
+    sortBy,
+    recentThreshold,
+  ]);
 
   return (
     <div className="min-h-screen flex bg-slate-50 dark:bg-[#090A0F] text-slate-900 dark:text-slate-100">
       <Sidebar
         activeView={activeView}
         onNavigate={setActiveView}
+        albums={albumSummaries}
+        activeAlbum={albumFilter}
+        onSelectAlbum={setAlbumFilter}
         stats={activeStats}
         storageMode={storageMode}
         user={user}
@@ -677,6 +933,13 @@ function StudioApp() {
                   queue={queue}
                   autoUpload={autoUpload}
                   onToggleAutoUpload={() => setAutoUpload((p) => !p)}
+                  optimization={optimization}
+                  onChangeOptimization={setOptimization}
+                  targetAlbum={targetAlbum}
+                  onChangeTargetAlbum={setTargetAlbum}
+                  targetTagsInput={targetTagsInput}
+                  onChangeTargetTagsInput={setTargetTagsInput}
+                  availableAlbums={availableAlbumNames}
                   onFilesSelected={handleFilesSelected}
                   onUploadSingle={handleUploadSingle}
                   onUploadAllQueued={handleUploadAllQueued}
@@ -712,8 +975,22 @@ function StudioApp() {
                   onSortChange={setSortBy}
                   formatFilter={formatFilter}
                   onFormatFilterChange={setFormatFilter}
+                  albumFilter={albumFilter}
+                  onAlbumFilterChange={setAlbumFilter}
+                  availableAlbums={availableAlbumNames}
+                  tagFilter={tagFilter}
+                  onTagFilterChange={setTagFilter}
                   searchQuery={searchQuery}
                   onSearchChange={setSearchQuery}
+                  selectedIds={selectedIds}
+                  onToggleSelect={handleToggleSelect}
+                  onSelectAll={(ids) => setSelectedIds(new Set(ids))}
+                  onClearSelection={() => setSelectedIds(new Set())}
+                  onBatchSetAlbum={handleBatchSetAlbum}
+                  onBatchAddTags={handleBatchAddTags}
+                  onBatchExportZip={handleBatchExportZip}
+                  onBatchDeleteRequest={() => setPendingBatchDelete(true)}
+                  zipExporting={zipExporting}
                   onSelectImage={setSelectedImage}
                   onToggleFavorite={handleToggleFavorite}
                   onCopyUrl={handleCopyUrl}
@@ -731,6 +1008,13 @@ function StudioApp() {
               queue={queue}
               autoUpload={autoUpload}
               onToggleAutoUpload={() => setAutoUpload((p) => !p)}
+              optimization={optimization}
+              onChangeOptimization={setOptimization}
+              targetAlbum={targetAlbum}
+              onChangeTargetAlbum={setTargetAlbum}
+              targetTagsInput={targetTagsInput}
+              onChangeTargetTagsInput={setTargetTagsInput}
+              availableAlbums={availableAlbumNames}
               onFilesSelected={handleFilesSelected}
               onUploadSingle={handleUploadSingle}
               onUploadAllQueued={handleUploadAllQueued}
@@ -755,8 +1039,22 @@ function StudioApp() {
               onSortChange={setSortBy}
               formatFilter={formatFilter}
               onFormatFilterChange={setFormatFilter}
+              albumFilter={albumFilter}
+              onAlbumFilterChange={setAlbumFilter}
+              availableAlbums={availableAlbumNames}
+              tagFilter={tagFilter}
+              onTagFilterChange={setTagFilter}
               searchQuery={searchQuery}
               onSearchChange={setSearchQuery}
+              selectedIds={selectedIds}
+              onToggleSelect={handleToggleSelect}
+              onSelectAll={(ids) => setSelectedIds(new Set(ids))}
+              onClearSelection={() => setSelectedIds(new Set())}
+              onBatchSetAlbum={handleBatchSetAlbum}
+              onBatchAddTags={handleBatchAddTags}
+              onBatchExportZip={handleBatchExportZip}
+              onBatchDeleteRequest={() => setPendingBatchDelete(true)}
+              zipExporting={zipExporting}
               onSelectImage={setSelectedImage}
               onToggleFavorite={handleToggleFavorite}
               onCopyUrl={handleCopyUrl}
@@ -773,7 +1071,7 @@ function StudioApp() {
               emptyDescription={
                 activeView === 'favorites'
                   ? 'Mark images with the heart action in your library to pin them here.'
-                  : 'Upload new images or clear your active search and format filters.'
+                  : 'Upload new images or clear your active search, album, tag, and format filters.'
               }
             />
           )}
@@ -783,6 +1081,7 @@ function StudioApp() {
               storageMode={storageMode}
               onChangeStorageMode={(mode) => {
                 setStorageMode(mode);
+                setSelectedIds(new Set());
                 pushToast(
                   'info',
                   mode === 'firebase'
@@ -803,19 +1102,27 @@ function StudioApp() {
 
       <ImagePreviewModal
         asset={selectedImage}
+        availableAlbums={availableAlbumNames}
         onClose={() => setSelectedImage(null)}
         onToggleFavorite={handleToggleFavorite}
         onRename={handleRename}
-        onCopyUrl={handleCopyUrl}
+        onUpdateOrganization={handleUpdateOrganization}
+        onCopyText={handleCopyText}
         onDownload={handleDownload}
         onRequestDelete={setPendingDelete}
       />
 
       <ConfirmDialog
-        open={Boolean(pendingDelete)}
-        title="Delete image?"
+        open={Boolean(pendingDelete) || pendingBatchDelete}
+        title={
+          pendingBatchDelete
+            ? `Delete ${selectedAssets.length} selected image(s)?`
+            : 'Delete image?'
+        }
         description={
-          pendingDelete
+          pendingBatchDelete
+            ? `Permanently delete ${selectedAssets.length} selected image(s)? This action cannot be undone.`
+            : pendingDelete
             ? `Permanently delete "${pendingDelete.filename}" from ${
                 pendingDelete.storageProvider === 'firebase'
                   ? 'Firebase Storage and Firestore'
@@ -823,10 +1130,13 @@ function StudioApp() {
               }? This action cannot be undone.`
             : ''
         }
-        confirmLabel="Delete image"
+        confirmLabel={pendingBatchDelete ? `Delete ${selectedAssets.length}` : 'Delete image'}
         isBusy={deleting}
         onConfirm={handleConfirmDelete}
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => {
+          setPendingDelete(null);
+          setPendingBatchDelete(false);
+        }}
       />
 
       <ToastContainer

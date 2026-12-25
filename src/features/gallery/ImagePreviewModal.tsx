@@ -5,40 +5,60 @@ import {
   Download,
   Edit3,
   Heart,
+  Plus,
   Trash2,
   X,
 } from 'lucide-react';
 import { formatBytes, formatDate, getFormatLabel } from '../../lib/format';
+import { normalizeClientTags } from '../../services/imageService';
 import type { ImageAsset } from '../../types/image';
+
+type SnippetFormat = 'url' | 'markdown' | 'html' | 'json';
 
 interface ImagePreviewModalProps {
   asset: ImageAsset | null;
+  availableAlbums: string[];
   onClose: () => void;
   onToggleFavorite: (asset: ImageAsset) => void;
   onRename: (asset: ImageAsset, newName: string) => Promise<void>;
-  onCopyUrl: (asset: ImageAsset) => void;
+  onUpdateOrganization: (
+    asset: ImageAsset,
+    patch: { album?: string; tags?: string[] }
+  ) => Promise<void>;
+  onCopyText: (text: string, label: string) => void;
   onDownload: (asset: ImageAsset) => void;
   onRequestDelete: (asset: ImageAsset) => void;
 }
 
 export function ImagePreviewModal({
   asset,
+  availableAlbums,
   onClose,
   onToggleFavorite,
   onRename,
-  onCopyUrl,
+  onUpdateOrganization,
+  onCopyText,
   onDownload,
   onRequestDelete,
 }: ImagePreviewModalProps) {
   const [copied, setCopied] = useState(false);
+  const [snippetFormat, setSnippetFormat] = useState<SnippetFormat>('url');
   const [editingName, setEditingName] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [savingName, setSavingName] = useState(false);
+
+  const [editingAlbum, setEditingAlbum] = useState(false);
+  const [draftAlbum, setDraftAlbum] = useState('Unsorted');
+  const [newTagInput, setNewTagInput] = useState('');
+  const [savingOrg, setSavingOrg] = useState(false);
 
   useEffect(() => {
     if (!asset) return;
     setEditingName(false);
     setDraftName(asset.filename);
+    setEditingAlbum(false);
+    setDraftAlbum(asset.album || 'Unsorted');
+    setNewTagInput('');
     setCopied(false);
 
     const handleKey = (e: KeyboardEvent) => {
@@ -56,8 +76,48 @@ export function ImagePreviewModal({
     ? asset.downloadUrl
     : `${window.location.origin}${asset.downloadUrl}`;
 
-  const handleCopy = () => {
-    onCopyUrl(asset);
+  const getSnippetValue = (): string => {
+    switch (snippetFormat) {
+      case 'markdown':
+        return `![${asset.filename}](${absoluteUrl})`;
+      case 'html': {
+        const dims =
+          asset.width > 0 && asset.height > 0
+            ? ` width="${asset.width}" height="${asset.height}"`
+            : '';
+        return `<img src="${absoluteUrl}" alt="${asset.filename}"${dims} />`;
+      }
+      case 'json':
+        return JSON.stringify(
+          {
+            filename: asset.filename,
+            url: absoluteUrl,
+            format: asset.mimeType,
+            sizeBytes: asset.sizeBytes,
+            width: asset.width,
+            height: asset.height,
+            album: asset.album,
+            tags: asset.tags,
+          },
+          null,
+          2
+        );
+      case 'url':
+      default:
+        return absoluteUrl;
+    }
+  };
+
+  const snippetValue = getSnippetValue();
+
+  const handleCopySnippet = () => {
+    const labelMap: Record<SnippetFormat, string> = {
+      url: 'Image URL',
+      markdown: 'Markdown snippet',
+      html: 'HTML snippet',
+      json: 'JSON metadata',
+    };
+    onCopyText(snippetValue, labelMap[snippetFormat]);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 2000);
   };
@@ -76,6 +136,43 @@ export function ImagePreviewModal({
     }
   };
 
+  const handleSaveAlbum = async () => {
+    const next = draftAlbum.trim() || 'Unsorted';
+    if (next === asset.album) {
+      setEditingAlbum(false);
+      return;
+    }
+    setSavingOrg(true);
+    try {
+      await onUpdateOrganization(asset, { album: next });
+      setEditingAlbum(false);
+    } finally {
+      setSavingOrg(false);
+    }
+  };
+
+  const handleAddTag = async () => {
+    if (!newTagInput.trim()) return;
+    const merged = normalizeClientTags([...asset.tags, ...newTagInput.split(',')]);
+    setSavingOrg(true);
+    try {
+      await onUpdateOrganization(asset, { tags: merged });
+      setNewTagInput('');
+    } finally {
+      setSavingOrg(false);
+    }
+  };
+
+  const handleRemoveTag = async (tagToRemove: string) => {
+    const nextTags = asset.tags.filter((t) => t !== tagToRemove);
+    setSavingOrg(true);
+    try {
+      await onUpdateOrganization(asset, { tags: nextTags });
+    } finally {
+      setSavingOrg(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-xs"
@@ -89,7 +186,7 @@ export function ImagePreviewModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Image Stage */}
-        <div className="flex-1 bg-slate-100 dark:bg-[#090A0F] flex items-center justify-center p-4 sm:p-8 min-h-[260px] max-h-[55vh] lg:max-h-[92vh] overflow-hidden relative">
+        <div className="flex-1 bg-slate-100 dark:bg-[#090A0F] flex items-center justify-center p-4 sm:p-8 min-h-[240px] max-h-[45vh] lg:max-h-[92vh] overflow-hidden relative">
           <img
             src={asset.downloadUrl}
             alt={asset.filename}
@@ -107,8 +204,8 @@ export function ImagePreviewModal({
         </div>
 
         {/* Details Panel */}
-        <div className="w-full lg:w-[360px] shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-[#1E2230] p-5 sm:p-6 flex flex-col justify-between overflow-y-auto">
-          <div className="space-y-5">
+        <div className="w-full lg:w-[390px] shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-[#1E2230] p-5 sm:p-6 flex flex-col justify-between overflow-y-auto">
+          <div className="space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 {editingName ? (
@@ -169,19 +266,19 @@ export function ImagePreviewModal({
 
             {/* Metadata Table */}
             <dl className="divide-y divide-slate-100 dark:divide-[#1D212F] text-sm">
-              <div className="py-2.5 flex items-center justify-between gap-4">
+              <div className="py-2 flex items-center justify-between gap-4">
                 <dt className="text-slate-500 dark:text-slate-400">Format</dt>
                 <dd className="font-mono-tabular text-slate-900 dark:text-slate-100">
                   {getFormatLabel(asset.mimeType)} ({asset.mimeType})
                 </dd>
               </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
+              <div className="py-2 flex items-center justify-between gap-4">
                 <dt className="text-slate-500 dark:text-slate-400">File Size</dt>
                 <dd className="font-mono-tabular text-slate-900 dark:text-slate-100">
                   {formatBytes(asset.sizeBytes)}
                 </dd>
               </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
+              <div className="py-2 flex items-center justify-between gap-4">
                 <dt className="text-slate-500 dark:text-slate-400">Dimensions</dt>
                 <dd className="font-mono-tabular text-slate-900 dark:text-slate-100">
                   {asset.width > 0 && asset.height > 0
@@ -189,27 +286,155 @@ export function ImagePreviewModal({
                     : 'Not measured'}
                 </dd>
               </div>
-              <div className="py-2.5 flex items-center justify-between gap-4">
+              <div className="py-2 flex items-center justify-between gap-4">
                 <dt className="text-slate-500 dark:text-slate-400">Uploaded</dt>
                 <dd className="font-mono-tabular text-slate-900 dark:text-slate-100 text-right">
                   {formatDate(asset.createdAt)}
                 </dd>
               </div>
-              <div className="py-2.5">
-                <dt className="text-slate-500 dark:text-slate-400 mb-1">Storage URL</dt>
-                <dd className="text-xs font-mono-tabular text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-[#161922] border border-slate-200 dark:border-[#222634] rounded-xl p-2.5 break-all select-all">
-                  {absoluteUrl}
+
+              {/* Editable Album */}
+              <div className="py-2 flex items-center justify-between gap-3">
+                <dt className="text-slate-500 dark:text-slate-400">Album</dt>
+                <dd className="flex-1 flex items-center justify-end gap-1.5 min-w-0">
+                  {editingAlbum ? (
+                    <>
+                      <input
+                        type="text"
+                        list="lumadrop-preview-albums"
+                        value={draftAlbum}
+                        onChange={(e) => setDraftAlbum(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleSaveAlbum();
+                          if (e.key === 'Escape') setEditingAlbum(false);
+                        }}
+                        disabled={savingOrg}
+                        className="w-36 px-2 py-1 rounded-lg text-xs bg-slate-100 dark:bg-[#161922] border border-violet-500 text-slate-900 dark:text-white focus:outline-none"
+                        autoFocus
+                      />
+                      <datalist id="lumadrop-preview-albums">
+                        <option value="Unsorted" />
+                        {availableAlbums.map((a) => (
+                          <option key={a} value={a} />
+                        ))}
+                      </datalist>
+                      <button
+                        type="button"
+                        onClick={handleSaveAlbum}
+                        disabled={savingOrg}
+                        className="px-2 py-1 rounded-lg text-xs font-medium bg-violet-600 text-white cursor-pointer"
+                      >
+                        Save
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-slate-900 dark:text-slate-100 truncate">
+                        {asset.album || 'Unsorted'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setEditingAlbum(true)}
+                        aria-label="Edit album"
+                        className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
+                      >
+                        <Edit3 className="w-3 h-3" />
+                      </button>
+                    </>
+                  )}
+                </dd>
+              </div>
+
+              {/* Editable Tags */}
+              <div className="py-2.5 space-y-2">
+                <dt className="text-slate-500 dark:text-slate-400 text-xs">Tags</dt>
+                <dd className="space-y-2">
+                  {asset.tags.length > 0 && (
+                    <div className="flex flex-wrap gap-x-2.5 gap-y-1 text-xs">
+                      {asset.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400"
+                        >
+                          <span>#{tag}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveTag(tag)}
+                            disabled={savingOrg}
+                            aria-label={`Remove tag ${tag}`}
+                            className="text-slate-400 hover:text-red-500 cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={newTagInput}
+                      onChange={(e) => setNewTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleAddTag();
+                      }}
+                      placeholder="Add tag..."
+                      disabled={savingOrg || asset.tags.length >= 10}
+                      className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs bg-slate-100 dark:bg-[#161922] border border-slate-200 dark:border-[#242836] text-slate-900 dark:text-white focus:outline-none focus:border-violet-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddTag}
+                      disabled={savingOrg || !newTagInput.trim() || asset.tags.length >= 10}
+                      aria-label="Add tag"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-[#262B3A] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Add
+                    </button>
+                  </div>
+                </dd>
+              </div>
+
+              {/* Share & Embed Snippets */}
+              <div className="py-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-slate-500 dark:text-slate-400 text-xs">
+                    Embed & Share
+                  </dt>
+                  <div className="flex items-center gap-1 p-0.5 rounded-lg border border-slate-200 dark:border-[#222634] bg-slate-50 dark:bg-[#161922]">
+                    {(['url', 'markdown', 'html', 'json'] as SnippetFormat[]).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => {
+                          setSnippetFormat(fmt);
+                          setCopied(false);
+                        }}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium uppercase transition-colors cursor-pointer ${
+                          snippetFormat === fmt
+                            ? 'bg-violet-600 text-white'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {fmt === 'url' ? 'URL' : fmt === 'markdown' ? 'MD' : fmt.toUpperCase()}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <dd className="text-xs font-mono-tabular text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-[#161922] border border-slate-200 dark:border-[#222634] rounded-xl p-2.5 break-all max-h-28 overflow-y-auto select-all whitespace-pre-wrap">
+                  {snippetValue}
                 </dd>
               </div>
             </dl>
           </div>
 
           {/* Actions */}
-          <div className="pt-5 mt-5 border-t border-slate-200 dark:border-[#1E2230] space-y-2.5">
+          <div className="pt-4 mt-4 border-t border-slate-200 dark:border-[#1E2230] space-y-2.5">
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={handleCopy}
+                onClick={handleCopySnippet}
                 className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium border border-slate-200 dark:border-[#242836] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer whitespace-nowrap"
               >
                 {copied ? (
@@ -220,7 +445,7 @@ export function ImagePreviewModal({
                 ) : (
                   <>
                     <Copy className="w-4 h-4" />
-                    Copy URL
+                    Copy {snippetFormat === 'url' ? 'URL' : snippetFormat.toUpperCase()}
                   </>
                 )}
               </button>

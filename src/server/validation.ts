@@ -96,6 +96,44 @@ export function isValidResourceId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
 }
 
+export function sanitizeAlbumName(rawAlbum: unknown): string {
+  if (typeof rawAlbum !== 'string') return 'Unsorted';
+  const cleaned = rawAlbum
+    .replace(/[\x00-\x1f\x7f<>:"|?*\\/]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'Unsorted';
+  return cleaned.slice(0, 60);
+}
+
+export function sanitizeTags(rawTags: unknown): string[] {
+  let candidates: string[] = [];
+  if (Array.isArray(rawTags)) {
+    candidates = rawTags.filter((item): item is string => typeof item === 'string');
+  } else if (typeof rawTags === 'string') {
+    candidates = rawTags.split(',');
+  }
+
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of candidates) {
+    const cleaned = item
+      .replace(/[\x00-\x1f\x7f<>:"|?*\\/]/g, '')
+      .trim()
+      .replace(/^#+/, '')
+      .trim()
+      .replace(/\s+/g, '-')
+      .toLowerCase()
+      .slice(0, 32);
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      result.push(cleaned);
+      if (result.length >= 10) break;
+    }
+  }
+  return result;
+}
+
 export interface ValidationInput {
   buffer: Buffer;
   declaredMimeType: string;

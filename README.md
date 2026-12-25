@@ -71,10 +71,10 @@ Adaptive drawer navigation, stacked KPI metrics, and touch-friendly upload contr
 
 | Area | Capabilities |
 | :--- | :--- |
-| **Upload Workspace** | Multi-file drag-and-drop, click-to-browse, clipboard paste (`Ctrl+V`/`Cmd+V`), optional queue staging before upload, per-file progress bars, retry on failure, and object URL cleanup |
-| **Server Security Validation** | Validates MIME types (`JPEG`, `PNG`, `WebP`, `GIF`, `AVIF`), 10 MB size limit, sanitized filenames, and binary magic-byte headers on the Express server |
-| **Image Library** | Responsive Grid and high-density List layouts, live filename search, sorting (date, name, size), format filters, favorites view, recent uploads (24h), loading skeletons, and empty states |
-| **Asset Preview & Actions** | High-resolution modal stage, pixel dimensions (`W × H`), inline filename rename, one-click Copy URL, direct file download, favorite toggle, and confirmation-guarded deletion |
+| **Upload Workspace** | Multi-file drag-and-drop, click-to-browse, clipboard paste (`Ctrl+V`/`Cmd+V`), optional WebP compression & max-dimension resizing, target album/tag assignment, per-file progress bars, retry on failure, and object URL cleanup |
+| **Server Security Validation** | Validates MIME types (`JPEG`, `PNG`, `WebP`, `GIF`, `AVIF`), 10 MB size limit, sanitized filenames, albums, tags, and binary magic-byte headers on the Express server |
+| **Image Library & Batch Tools** | Responsive Grid and List layouts, album & clickable `#tag` filters, multi-select bulk bar (`Move to Album`, `Add Tags`, `Export ZIP`, `Delete`), live search, sorting, favorites, recent uploads, and skeletons |
+| **Asset Preview & Embeds** | High-resolution modal stage, pixel dimensions (`W × H`), inline filename/album/tag editing, one-click `URL`, `Markdown`, `HTML`, and `JSON` embed snippets, download, favorite toggle, and confirmation-guarded deletion |
 | **Firebase Cloud Integration** | Google Sign-In (`signInWithPopup`), `uploadBytesResumable` progress to Firebase Storage, Firestore real-time metadata sync (`onSnapshot`), and hardened `firestore.rules` + `storage.rules` |
 | **Local Studio Server Mode** | Clearly labeled Express backend mode (`/api/images/*`) for local development and verification without misrepresenting local storage as Firebase Cloud |
 | **Theme & Accessibility** | Dark-first graphite & electric violet palette with Light mode toggle, `tabular-nums` alignment, keyboard shortcuts (`Escape`), and `prefers-reduced-motion` support |
@@ -121,7 +121,9 @@ flowchart LR
 │   │   └── upload/               # UploadWorkspace (dropzone, paste, queue, progress, retry)
 │   ├── lib/
 │   │   ├── firebase.ts           # Firebase App, Auth, Firestore, Storage & error handling
-│   │   └── format.ts             # Byte size, date, and format label helpers
+│   │   ├── format.ts             # Byte size, date, and format label helpers
+│   │   ├── imageOptimizer.ts     # Client-side WebP conversion & max-dimension resize
+│   │   └── zip.ts                # Zero-dependency ZIP archive builder with CRC-32
 │   ├── server/
 │   │   ├── store.ts              # Path-confined disk-backed Local Studio store
 │   │   └── validation.ts         # MIME, 10 MB size, filename, and magic-byte verification
@@ -251,7 +253,8 @@ All API endpoints are served by `server.ts` on port `3000`:
 | `POST` | `/api/images/upload` | Accepts raw binary (`application/octet-stream` with `X-File-Mime`, `X-File-Name`) or JSON (`dataBase64`, `mimeType`, `filename`), validates magic bytes, stores asset, and returns `{ image, stats }` |
 | `GET` | `/api/images` | Lists stored Local Studio images and computed statistics (`totalImages`, `totalStorageBytes`, `recentUploadsCount`, `successfulUploadsCount`) |
 | `GET` | `/api/images/:id/file` | Streams image bytes with `X-Content-Type-Options: nosniff`; pass `?download=1` for `Content-Disposition: attachment` |
-| `PATCH` | `/api/images/:id` | Updates `isFavorite` or sanitized `filename` |
+| `PATCH` | `/api/images/:id` | Updates `isFavorite`, sanitized `filename`, `album`, or `tags` |
+| `POST` | `/api/images/batch` | Runs bulk `set-album`, `add-tags`, `favorite`, or `delete` across up to 100 IDs |
 | `DELETE` | `/api/images/:id` | Removes image metadata and file from disk |
 
 ---
@@ -261,7 +264,7 @@ All API endpoints are served by `server.ts` on port `3000`:
 Run all automated checks locally:
 
 ```bash
-# 1. Server validation & security unit tests (6 tests)
+# 1. Server validation, sanitization & ZIP archive unit tests (9 tests)
 npm test
 
 # 2. TypeScript strict type-checking
@@ -276,7 +279,7 @@ npm run build
 
 ### Verification Scope
 
-- **Verified locally**: TypeScript compilation, Vite production build, 6 server-side validation unit tests (magic-byte spoofing rejection, MIME mismatch rejection, >10 MB payload rejection, path-traversal filename sanitization), ESLint audit of `firestore.rules`, deployment of `firestore.rules`, and live headless Chromium verification of upload, error feedback, progress bars, search, grid/list layout, favorites, preview modal, delete confirmation, theme toggle, and mobile responsiveness.
+- **Verified locally**: TypeScript compilation, Vite production build, 9 unit tests (magic-byte spoofing rejection, MIME mismatch rejection, >10 MB payload rejection, path-traversal filename/album/tag sanitization, and IEEE 802.3 CRC-32 ZIP archive creation), ESLint audit of `firestore.rules`, deployment of `firestore.rules`, and live headless Chromium verification of WebP optimization, album/tag organization, multi-select bulk actions, ZIP export, Markdown/HTML/JSON snippets, and mobile responsiveness.
 - **Requires live user browser sign-in & Firebase Console Storage activation**: End-to-end Google Sign-In popup flow and live Firebase Storage bucket writes depend on interactive Google OAuth in a browser session and an active Storage bucket with `storage.rules` deployed.
 
 ---
@@ -294,9 +297,9 @@ npm run build
 
 ## Roadmap
 
-- [ ] Multi-image batch ZIP export from the library toolbar
-- [ ] Folder / album tagging and custom collection organization
-- [ ] Client-side WebP/AVIF compression presets before upload
+- [x] Multi-image batch ZIP export from the library toolbar
+- [x] Folder / album tagging and custom collection organization
+- [x] Client-side WebP compression & resize presets before upload
 - [ ] Automated Firestore rules emulator test execution in CI
 
 ---

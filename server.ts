@@ -8,7 +8,9 @@ import {
   ALLOWED_MIME_TYPES,
   MAX_FILE_SIZE_BYTES,
   isValidResourceId,
+  sanitizeAlbumName,
   sanitizeFilename,
+  sanitizeTags,
   validateImageUpload,
 } from './src/server/validation.ts';
 import type { ImageAsset } from './src/types/image.ts';
@@ -127,6 +129,8 @@ async function startServer() {
       let rawFilename = '';
       let width = 0;
       let height = 0;
+      let album = 'Unsorted';
+      let tags: string[] = [];
 
       if (Buffer.isBuffer(req.body)) {
         buffer = req.body;
@@ -139,6 +143,18 @@ async function startServer() {
         }
         width = Number(req.headers['x-image-width'] ?? 0);
         height = Number(req.headers['x-image-height'] ?? 0);
+        const encodedAlbum = String(req.headers['x-image-album'] ?? '');
+        try {
+          album = sanitizeAlbumName(encodedAlbum ? decodeURIComponent(encodedAlbum) : 'Unsorted');
+        } catch {
+          album = sanitizeAlbumName(encodedAlbum);
+        }
+        const encodedTags = String(req.headers['x-image-tags'] ?? '');
+        try {
+          tags = sanitizeTags(encodedTags ? decodeURIComponent(encodedTags) : '');
+        } catch {
+          tags = sanitizeTags(encodedTags);
+        }
       } else {
         const body = req.body as {
           mimeType?: string;
@@ -146,6 +162,8 @@ async function startServer() {
           filename?: string;
           width?: number;
           height?: number;
+          album?: string;
+          tags?: string[] | string;
         };
         const dataBase64 = typeof body?.dataBase64 === 'string' ? body.dataBase64 : '';
         buffer = Buffer.from(dataBase64, 'base64');
@@ -153,6 +171,8 @@ async function startServer() {
         rawFilename = typeof body?.filename === 'string' ? body.filename : '';
         width = typeof body?.width === 'number' ? body.width : 0;
         height = typeof body?.height === 'number' ? body.height : 0;
+        album = sanitizeAlbumName(body?.album);
+        tags = sanitizeTags(body?.tags);
       }
 
       const validation = validateImageUpload({
@@ -184,6 +204,8 @@ async function startServer() {
         storagePath,
         downloadUrl: `/api/images/${encodeURIComponent(id)}/file`,
         isFavorite: false,
+        album,
+        tags,
         storageProvider: 'local',
         createdAt: now,
         updatedAt: now,
@@ -229,7 +251,7 @@ async function startServer() {
     res.send(buffer);
   });
 
-  // Update favorite or filename
+  // Update favorite, filename, album, or tags
   app.patch('/api/images/:id', express.json({ limit: '64kb' }), (req, res) => {
     const id = req.params.id;
     if (!isValidResourceId(id)) {
@@ -237,14 +259,30 @@ async function startServer() {
       return;
     }
 
-    const body = req.body as { isFavorite?: unknown; filename?: unknown };
-    const patch: { isFavorite?: boolean; filename?: string } = {};
+    const body = req.body as {
+      isFavorite?: unknown;
+      filename?: unknown;
+      album?: unknown;
+      tags?: unknown;
+    };
+    const patch: {
+      isFavorite?: boolean;
+      filename?: string;
+      album?: string;
+      tags?: string[];
+    } = {};
 
     if (typeof body?.isFavorite === 'boolean') {
       patch.isFavorite = body.isFavorite;
     }
     if (typeof body?.filename === 'string') {
       patch.filename = sanitizeFilename(body.filename);
+    }
+    if (typeof body?.album === 'string') {
+      patch.album = sanitizeAlbumName(body.album);
+    }
+    if (Array.isArray(body?.tags) || typeof body?.tags === 'string') {
+      patch.tags = sanitizeTags(body.tags);
     }
 
     const updated = localStudioStore.updateImage(id, patch);
@@ -254,6 +292,62 @@ async function startServer() {
     }
 
     res.json({ image: updated, stats: localStudioStore.getStats() });
+  });
+
+  // Batch operations (set-album, add-tags, favorite, delete)
+  app.post('/api/images/batch', express.json({ limit: '128kb' }), (req, res) => {
+    const body = req.body as {
+      action?: unknown;
+      ids?: unknown;
+      album?: unknown;
+      tags?: unknown;
+      isFavorite?: unknown;
+    };
+
+    const action = typeof body?.action === 'string' ? body.action : '';
+    const rawIds = Array.isArray(body?.ids) ? body.ids : [];
+    const ids = rawIds
+      .filter((id): id is string => typeof id === 'string' && isValidResourceId(id))
+      .slice(0, 100);
+
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'No valid image IDs provided.' });
+      return;
+    }
+
+    if (action === 'delete') {
+      const deletedCount = localStudioStore.batchDeleteImages(ids);
+      res.json({ deletedCount, stats: localStudioStore.getStats() });
+      return;
+    }
+
+    if (action === 'set-album') {
+      const images = localStudioStore.batchUpdateImages(ids, {
+        album: sanitizeAlbumName(body?.album),
+      });
+      res.json({ images, stats: localStudioStore.getStats() });
+      return;
+    }
+
+    if (action === 'add-tags') {
+      const tags = sanitizeTags(body?.tags);
+      if (tags.length === 0) {
+        res.status(400).json({ error: 'Provide at least one valid tag.' });
+        return;
+      }
+      const images = localStudioStore.batchUpdateImages(ids, { addTags: tags });
+      res.json({ images, stats: localStudioStore.getStats() });
+      return;
+    }
+
+    if (action === 'favorite') {
+      const isFavorite = typeof body?.isFavorite === 'boolean' ? body.isFavorite : true;
+      const images = localStudioStore.batchUpdateImages(ids, { isFavorite });
+      res.json({ images, stats: localStudioStore.getStats() });
+      return;
+    }
+
+    res.status(400).json({ error: `Unsupported batch action "${action}".` });
   });
 
   // Delete image

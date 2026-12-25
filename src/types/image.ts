@@ -19,6 +19,8 @@ export interface ImageAsset {
   storagePath: string;
   downloadUrl: string;
   isFavorite: boolean;
+  album: string;
+  tags: string[];
   storageProvider: StorageProvider;
   createdAt: string;
   updatedAt: string;
@@ -39,6 +41,12 @@ export type UploadItemStatus =
   | 'success'
   | 'error';
 
+export interface UploadOptimizationOptions {
+  enabled: boolean;
+  quality: number;
+  maxDimension: number; // 0 means original
+}
+
 export interface UploadQueueItem {
   localId: string;
   file: File;
@@ -46,8 +54,12 @@ export interface UploadQueueItem {
   filename: string;
   mimeType: string;
   sizeBytes: number;
+  originalSizeBytes: number;
   width: number;
   height: number;
+  optimizedToWebP: boolean;
+  album: string;
+  tags: string[];
   progress: number;
   status: UploadItemStatus;
   error?: string;

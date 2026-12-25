@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   Clock,
+  Folder,
   FolderHeart,
   HardDrive,
   Images,
@@ -16,9 +17,17 @@ import { formatBytes } from '../lib/format';
 import type { DashboardStats, StorageProvider, ViewSection } from '../types/image';
 import { Logo } from './Logo';
 
+export interface AlbumSummary {
+  name: string;
+  count: number;
+}
+
 interface SidebarProps {
   activeView: ViewSection;
   onNavigate: (view: ViewSection) => void;
+  albums: AlbumSummary[];
+  activeAlbum: string;
+  onSelectAlbum: (album: string) => void;
   stats: DashboardStats;
   storageMode: StorageProvider;
   user: User | null;
@@ -44,6 +53,9 @@ interface NavItem {
 export function Sidebar({
   activeView,
   onNavigate,
+  albums,
+  activeAlbum,
+  onSelectAlbum,
   stats,
   storageMode,
   user,
@@ -82,43 +94,102 @@ export function Sidebar({
         </button>
       </div>
 
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="Primary navigation">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeView === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                onNavigate(item.id);
-                onCloseMobile();
-              }}
-              className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                isActive
-                  ? 'bg-violet-600/10 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.04]'
-              }`}
-            >
-              <span className="flex items-center gap-3 min-w-0">
-                <Icon
-                  className={`w-4 h-4 shrink-0 ${
-                    isActive
-                      ? 'text-violet-600 dark:text-violet-400'
-                      : 'text-slate-400 dark:text-slate-500'
-                  }`}
-                />
-                <span className="truncate whitespace-nowrap">{item.label}</span>
-              </span>
-              {typeof item.count === 'number' && (
-                <span className="text-xs font-mono-tabular text-slate-400 dark:text-slate-500">
-                  {item.count}
+      <div className="flex-1 px-3 py-4 space-y-6 overflow-y-auto">
+        <nav className="space-y-1" aria-label="Primary navigation">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const isActive =
+              activeView === item.id && !(item.id === 'library' && activeAlbum !== 'all');
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  if (item.id === 'library') {
+                    onSelectAlbum('all');
+                  }
+                  onNavigate(item.id);
+                  onCloseMobile();
+                }}
+                className={`w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  isActive
+                    ? 'bg-violet-600/10 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.04]'
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon
+                    className={`w-4 h-4 shrink-0 ${
+                      isActive
+                        ? 'text-violet-600 dark:text-violet-400'
+                        : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  />
+                  <span className="truncate whitespace-nowrap">{item.label}</span>
                 </span>
+                {typeof item.count === 'number' && (
+                  <span className="text-xs font-mono-tabular text-slate-400 dark:text-slate-500">
+                    {item.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Albums Section */}
+        {albums.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="px-3 flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-400 dark:text-slate-500">
+                Albums
+              </span>
+              {activeAlbum !== 'all' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSelectAlbum('all');
+                    onNavigate('library');
+                    onCloseMobile();
+                  }}
+                  className="text-[11px] text-violet-600 dark:text-violet-400 hover:underline cursor-pointer"
+                >
+                  Reset
+                </button>
               )}
-            </button>
-          );
-        })}
-      </nav>
+            </div>
+            <div className="space-y-0.5" role="group" aria-label="Albums">
+              {albums.map((album) => {
+                const selected = activeView === 'library' && activeAlbum === album.name;
+                return (
+                  <button
+                    key={album.name}
+                    type="button"
+                    onClick={() => {
+                      onSelectAlbum(album.name);
+                      onNavigate('library');
+                      onCloseMobile();
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-violet-600/10 text-violet-700 dark:bg-violet-500/15 dark:text-violet-300'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 hover:bg-slate-100 dark:hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Folder className="w-3.5 h-3.5 shrink-0 text-slate-400 dark:text-slate-500" />
+                      <span className="truncate">{album.name}</span>
+                    </span>
+                    <span className="font-mono-tabular text-slate-400 dark:text-slate-500">
+                      {album.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
 
       <div className="p-4 space-y-4 border-t border-slate-200 dark:border-[#1E2230]">
         {/* Storage Usage Indicator */}
@@ -195,12 +266,10 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop Sidebar */}
       <aside className="hidden lg:block w-[260px] shrink-0 h-screen sticky top-0">
         {sidebarContent}
       </aside>
 
-      {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
           <div

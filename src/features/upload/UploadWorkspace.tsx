@@ -3,20 +3,34 @@ import {
   AlertCircle,
   CheckCircle2,
   ClipboardPaste,
+  Folder,
   Loader2,
   RotateCw,
+  SlidersHorizontal,
+  Tag,
   Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
 import { formatBytes, getFormatLabel } from '../../lib/format';
 import { MAX_UPLOAD_SIZE_BYTES } from '../../services/imageService';
-import type { StorageProvider, UploadQueueItem } from '../../types/image';
+import type {
+  StorageProvider,
+  UploadOptimizationOptions,
+  UploadQueueItem,
+} from '../../types/image';
 
 interface UploadWorkspaceProps {
   queue: UploadQueueItem[];
   autoUpload: boolean;
   onToggleAutoUpload: () => void;
+  optimization: UploadOptimizationOptions;
+  onChangeOptimization: (next: UploadOptimizationOptions) => void;
+  targetAlbum: string;
+  onChangeTargetAlbum: (album: string) => void;
+  targetTagsInput: string;
+  onChangeTargetTagsInput: (tags: string) => void;
+  availableAlbums: string[];
   onFilesSelected: (files: FileList | File[]) => void;
   onUploadSingle: (localId: string) => void;
   onUploadAllQueued: () => void;
@@ -33,6 +47,13 @@ export function UploadWorkspace({
   queue,
   autoUpload,
   onToggleAutoUpload,
+  optimization,
+  onChangeOptimization,
+  targetAlbum,
+  onChangeTargetAlbum,
+  targetTagsInput,
+  onChangeTargetTagsInput,
+  availableAlbums,
   onFilesSelected,
   onUploadSingle,
   onUploadAllQueued,
@@ -152,7 +173,7 @@ export function UploadWorkspace({
         }}
         aria-label="Drop images here or click to browse"
         className={`group relative rounded-2xl border-2 border-dashed transition-all duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500 ${
-          compact ? 'p-6 sm:p-8' : 'p-8 sm:p-12'
+          compact ? 'p-6 sm:p-8' : 'p-8 sm:p-11'
         } ${
           isDragOver
             ? 'border-violet-500 bg-violet-500/10 scale-[1.005]'
@@ -195,7 +216,7 @@ export function UploadWorkspace({
             per image.
           </p>
 
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-500 dark:text-slate-400">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-3 text-xs text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <ClipboardPaste className="w-3.5 h-3.5 text-sky-500" />
               Press Ctrl+V / Cmd+V to paste from clipboard
@@ -204,47 +225,159 @@ export function UploadWorkspace({
         </div>
       </div>
 
-      {/* Queue Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <label className="inline-flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={autoUpload}
-            onChange={onToggleAutoUpload}
-            className="w-4 h-4 rounded border-slate-300 dark:border-[#2E3448] accent-violet-600 cursor-pointer"
-          />
-          <span>Auto-upload immediately when files are added</span>
-        </label>
+      {/* Pre-Upload Organization & Optimization Controls */}
+      <div className="rounded-2xl border border-slate-200 dark:border-[#222634] bg-white dark:bg-[#11131A] p-4 space-y-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="upload-album-input"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              <Folder className="w-3.5 h-3.5 text-violet-500" />
+              Target Album
+            </label>
+            <input
+              id="upload-album-input"
+              type="text"
+              list="lumadrop-album-suggestions"
+              value={targetAlbum}
+              onChange={(e) => onChangeTargetAlbum(e.target.value)}
+              placeholder="Unsorted"
+              maxLength={60}
+              className="w-full px-3 py-2 rounded-xl text-sm bg-slate-50 dark:bg-[#161922] border border-slate-200 dark:border-[#242836] text-slate-900 dark:text-white focus:outline-none focus:border-violet-500"
+            />
+            <datalist id="lumadrop-album-suggestions">
+              <option value="Unsorted" />
+              {availableAlbums
+                .filter((name) => name !== 'Unsorted')
+                .map((name) => (
+                  <option key={name} value={name} />
+                ))}
+            </datalist>
+          </div>
 
-        {queue.length > 0 && (
-          <div className="flex items-center gap-2">
-            {queuedCount > 0 && (
-              <button
-                type="button"
-                onClick={onUploadAllQueued}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Upload {queuedCount} queued
-              </button>
-            )}
-            {finishedCount > 0 && (
-              <button
-                type="button"
-                onClick={onClearFinished}
-                className="px-3.5 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-[#242836] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Clear finished
-              </button>
+          <div>
+            <label
+              htmlFor="upload-tags-input"
+              className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 mb-1.5"
+            >
+              <Tag className="w-3.5 h-3.5 text-sky-500" />
+              Initial Tags (comma-separated)
+            </label>
+            <input
+              id="upload-tags-input"
+              type="text"
+              value={targetTagsInput}
+              onChange={(e) => onChangeTargetTagsInput(e.target.value)}
+              placeholder="hero, product, dark"
+              className="w-full px-3 py-2 rounded-xl text-sm bg-slate-50 dark:bg-[#161922] border border-slate-200 dark:border-[#242836] text-slate-900 dark:text-white focus:outline-none focus:border-violet-500"
+            />
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-slate-100 dark:border-[#1E2230] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={optimization.enabled}
+                onChange={(e) =>
+                  onChangeOptimization({
+                    ...optimization,
+                    enabled: e.target.checked,
+                  })
+                }
+                className="w-4 h-4 rounded border-slate-300 dark:border-[#2E3448] accent-violet-600 cursor-pointer"
+              />
+              <SlidersHorizontal className="w-3.5 h-3.5 text-violet-500" />
+              <span>Optimize to WebP before upload</span>
+            </label>
+
+            {optimization.enabled && (
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="WebP compression quality"
+                  value={String(optimization.quality)}
+                  onChange={(e) =>
+                    onChangeOptimization({
+                      ...optimization,
+                      quality: Number(e.target.value),
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-[#242836] bg-slate-50 dark:bg-[#161922] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-violet-500 cursor-pointer"
+                >
+                  <option value="0.88">High Quality (88%)</option>
+                  <option value="0.78">Balanced (78%)</option>
+                  <option value="0.65">Compact (65%)</option>
+                </select>
+
+                <select
+                  aria-label="Maximum image dimension"
+                  value={String(optimization.maxDimension)}
+                  onChange={(e) =>
+                    onChangeOptimization({
+                      ...optimization,
+                      maxDimension: Number(e.target.value),
+                    })
+                  }
+                  className="px-2.5 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-[#242836] bg-slate-50 dark:bg-[#161922] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-violet-500 cursor-pointer"
+                >
+                  <option value="0">Original dimensions</option>
+                  <option value="2560">Max 2560 px</option>
+                  <option value="1920">Max 1920 px</option>
+                  <option value="1280">Max 1280 px</option>
+                </select>
+              </div>
             )}
           </div>
-        )}
+
+          <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoUpload}
+              onChange={onToggleAutoUpload}
+              className="w-4 h-4 rounded border-slate-300 dark:border-[#2E3448] accent-violet-600 cursor-pointer"
+            />
+            <span>Auto-upload on drop</span>
+          </label>
+        </div>
       </div>
+
+      {/* Queue Controls */}
+      {queue.length > 0 && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {queuedCount > 0 && (
+            <button
+              type="button"
+              onClick={onUploadAllQueued}
+              className="px-4 py-2 rounded-xl text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Upload {queuedCount} queued
+            </button>
+          )}
+          {finishedCount > 0 && (
+            <button
+              type="button"
+              onClick={onClearFinished}
+              className="px-3.5 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-[#242836] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              Clear finished
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Active Upload Queue */}
       {queue.length > 0 && (
         <div className="rounded-2xl border border-slate-200 dark:border-[#222634] bg-white dark:bg-[#11131A] divide-y divide-slate-200 dark:divide-[#1E2230] overflow-hidden">
           {queue.map((item) => {
             const isWorking = item.status === 'validating' || item.status === 'uploading';
+            const savedBytes = Math.max(0, item.originalSizeBytes - item.sizeBytes);
+            const savedPct =
+              item.originalSizeBytes > 0
+                ? Math.round((savedBytes / item.originalSizeBytes) * 100)
+                : 0;
+
             return (
               <div
                 key={item.localId}
@@ -266,16 +399,29 @@ export function UploadWorkspace({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono-tabular">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono-tabular">
                       <span>{getFormatLabel(item.mimeType)}</span>
                       <span aria-hidden="true">·</span>
                       <span>{formatBytes(item.sizeBytes)}</span>
+                      {item.optimizedToWebP && savedPct > 0 && (
+                        <span className="text-emerald-600 dark:text-emerald-400">
+                          (WebP saved {savedPct}%)
+                        </span>
+                      )}
                       {item.width > 0 && item.height > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span>
                             {item.width}×{item.height}
                           </span>
+                        </>
+                      )}
+                      <span aria-hidden="true">·</span>
+                      <span>{item.album}</span>
+                      {item.tags.length > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.tags.map((t) => `#${t}`).join(' ')}</span>
                         </>
                       )}
                     </div>
@@ -294,7 +440,6 @@ export function UploadWorkspace({
                       />
                     </div>
 
-                    {/* Explicit Status */}
                     <div className="mt-1.5 flex items-center gap-1.5 text-xs">
                       {item.status === 'queued' && (
                         <span className="text-slate-500 dark:text-slate-400">

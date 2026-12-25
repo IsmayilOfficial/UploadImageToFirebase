@@ -6,6 +6,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import {
   deleteObject,
@@ -19,6 +20,7 @@ import {
   OperationType,
   storage,
 } from '../lib/firebase';
+import { createZipBlob, type ZipEntryInput } from '../lib/zip';
 import type { AllowedMimeType, DashboardStats, ImageAsset } from '../types/image';
 
 export const ALLOWED_UPLOAD_MIMES: readonly AllowedMimeType[] = [
@@ -32,23 +34,33 @@ export const ALLOWED_UPLOAD_MIMES: readonly AllowedMimeType[] = [
 export const MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024;
 export const FIREBASE_QUOTA_BYTES = 1024 * 1024 * 1024; // 1 GB display quota
 
-export function extractImageDimensions(
-  file: File
-): Promise<{ width: number; height: number }> {
-  return new Promise((resolve) => {
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      const dims = { width: img.naturalWidth || 0, height: img.naturalHeight || 0 };
-      URL.revokeObjectURL(objectUrl);
-      resolve(dims);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve({ width: 0, height: 0 });
-    };
-    img.src = objectUrl;
-  });
+export function normalizeClientAlbum(album?: string): string {
+  const cleaned = (album ?? '')
+    .replace(/[\x00-\x1f\x7f<>:"|?*\\/]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned ? cleaned.slice(0, 60) : 'Unsorted';
+}
+
+export function normalizeClientTags(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const t of tags) {
+    const cleaned = t
+      .replace(/[\x00-\x1f\x7f<>:"|?*\\/]/g, '')
+      .trim()
+      .replace(/^#+/, '')
+      .trim()
+      .replace(/\s+/g, '-')
+      .toLowerCase()
+      .slice(0, 32);
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      result.push(cleaned);
+      if (result.length >= 10) break;
+    }
+  }
+  return result;
 }
 
 async function readHeaderBase64(file: File, byteCount = 64): Promise<string> {
@@ -89,7 +101,13 @@ export async function validateImageOnServer(
     filename?: string;
   };
 
-  if (!response.ok || !payload.valid || !payload.mimeType || !payload.extension || !payload.filename) {
+  if (
+    !response.ok ||
+    !payload.valid ||
+    !payload.mimeType ||
+    !payload.extension ||
+    !payload.filename
+  ) {
     throw new Error(payload.error || 'Server validation failed.');
   }
 
@@ -104,6 +122,8 @@ export function uploadToLocalStudio(
   file: File,
   width: number,
   height: number,
+  album: string,
+  tags: string[],
   onProgress: (percent: number) => void
 ): Promise<{ image: ImageAsset; stats: DashboardStats }> {
   return new Promise((resolve, reject) => {
@@ -114,6 +134,11 @@ export function uploadToLocalStudio(
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
     xhr.setRequestHeader('X-Image-Width', String(width));
     xhr.setRequestHeader('X-Image-Height', String(height));
+    xhr.setRequestHeader('X-Image-Album', encodeURIComponent(normalizeClientAlbum(album)));
+    xhr.setRequestHeader(
+      'X-Image-Tags',
+      encodeURIComponent(normalizeClientTags(tags).join(','))
+    );
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) {
@@ -152,6 +177,8 @@ export async function uploadToFirebaseCloud(
   file: File,
   width: number,
   height: number,
+  album: string,
+  tags: string[],
   user: User,
   onProgress: (percent: number) => void
 ): Promise<ImageAsset> {
@@ -163,6 +190,8 @@ export async function uploadToFirebaseCloud(
   const imageId = `img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const objectPath = `Images/${user.uid}/${imageId}.${validated.extension}`;
   const fileRef = storageRef(storage, objectPath);
+  const cleanAlbum = normalizeClientAlbum(album);
+  const cleanTags = normalizeClientTags(tags);
 
   await new Promise<void>((resolve, reject) => {
     const task = uploadBytesResumable(fileRef, file, {
@@ -200,6 +229,8 @@ export async function uploadToFirebaseCloud(
       storagePath: objectPath,
       downloadUrl,
       isFavorite: false,
+      album: cleanAlbum,
+      tags: cleanTags,
       storageProvider: 'firebase',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -220,6 +251,8 @@ export async function uploadToFirebaseCloud(
     storagePath: objectPath,
     downloadUrl,
     isFavorite: false,
+    album: cleanAlbum,
+    tags: cleanTags,
     storageProvider: 'firebase',
     createdAt: nowIso,
     updatedAt: nowIso,
@@ -293,6 +326,158 @@ export async function renameAsset(asset: ImageAsset, filename: string): Promise<
   return payload.image;
 }
 
+export async function updateAssetOrganization(
+  asset: ImageAsset,
+  patch: { album?: string; tags?: string[] }
+): Promise<ImageAsset> {
+  const nextAlbum = patch.album !== undefined ? normalizeClientAlbum(patch.album) : asset.album;
+  const nextTags = patch.tags !== undefined ? normalizeClientTags(patch.tags) : asset.tags;
+
+  if (asset.storageProvider === 'firebase') {
+    if (!db) throw new Error('Firestore not initialized.');
+    const docPath = `images/${asset.id}`;
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.album !== undefined) updatePayload.album = nextAlbum;
+    if (patch.tags !== undefined) updatePayload.tags = nextTags;
+
+    try {
+      await updateDoc(doc(db, 'images', asset.id), updatePayload);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, docPath);
+    }
+    return {
+      ...asset,
+      album: nextAlbum,
+      tags: nextTags,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  const response = await fetch(`/api/images/${encodeURIComponent(asset.id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...(patch.album !== undefined ? { album: nextAlbum } : {}),
+      ...(patch.tags !== undefined ? { tags: nextTags } : {}),
+    }),
+  });
+  if (!response.ok) throw new Error('Failed to update organization metadata.');
+  const payload = (await response.json()) as { image: ImageAsset };
+  return payload.image;
+}
+
+export async function batchSetAlbum(
+  assets: ImageAsset[],
+  album: string
+): Promise<{ updated?: ImageAsset[]; stats?: DashboardStats }> {
+  const cleanAlbum = normalizeClientAlbum(album);
+  const localIds = assets.filter((a) => a.storageProvider === 'local').map((a) => a.id);
+  const firebaseAssets = assets.filter((a) => a.storageProvider === 'firebase');
+
+  if (firebaseAssets.length > 0 && db) {
+    const batch = writeBatch(db);
+    for (const asset of firebaseAssets) {
+      batch.update(doc(db, 'images', asset.id), {
+        album: cleanAlbum,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'images');
+    }
+  }
+
+  if (localIds.length > 0) {
+    const response = await fetch('/api/images/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'set-album', ids: localIds, album: cleanAlbum }),
+    });
+    if (!response.ok) throw new Error('Batch album update failed.');
+    const payload = (await response.json()) as { images: ImageAsset[]; stats: DashboardStats };
+    return { updated: payload.images, stats: payload.stats };
+  }
+
+  return {};
+}
+
+export async function batchAddTags(
+  assets: ImageAsset[],
+  rawTags: string[]
+): Promise<{ updated?: ImageAsset[]; stats?: DashboardStats }> {
+  const tags = normalizeClientTags(rawTags);
+  if (tags.length === 0) throw new Error('Enter at least one valid tag.');
+
+  const localIds = assets.filter((a) => a.storageProvider === 'local').map((a) => a.id);
+  const firebaseAssets = assets.filter((a) => a.storageProvider === 'firebase');
+
+  if (firebaseAssets.length > 0 && db) {
+    const batch = writeBatch(db);
+    for (const asset of firebaseAssets) {
+      const merged = normalizeClientTags([...asset.tags, ...tags]);
+      batch.update(doc(db, 'images', asset.id), {
+        tags: merged,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, 'images');
+    }
+  }
+
+  if (localIds.length > 0) {
+    const response = await fetch('/api/images/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'add-tags', ids: localIds, tags }),
+    });
+    if (!response.ok) throw new Error('Batch tag update failed.');
+    const payload = (await response.json()) as { images: ImageAsset[]; stats: DashboardStats };
+    return { updated: payload.images, stats: payload.stats };
+  }
+
+  return {};
+}
+
+export async function batchDeleteAssets(assets: ImageAsset[]): Promise<void> {
+  const localIds = assets.filter((a) => a.storageProvider === 'local').map((a) => a.id);
+  const firebaseAssets = assets.filter((a) => a.storageProvider === 'firebase');
+
+  if (firebaseAssets.length > 0 && db && storage) {
+    for (const asset of firebaseAssets) {
+      try {
+        await deleteObject(storageRef(storage, asset.storagePath));
+      } catch (err) {
+        console.warn('Storage object delete warning:', err);
+      }
+    }
+    const batch = writeBatch(db);
+    for (const asset of firebaseAssets) {
+      batch.delete(doc(db, 'images', asset.id));
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, 'images');
+    }
+  }
+
+  if (localIds.length > 0) {
+    const response = await fetch('/api/images/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', ids: localIds }),
+    });
+    if (!response.ok) throw new Error('Batch delete failed.');
+  }
+}
+
 export async function deleteAsset(asset: ImageAsset): Promise<void> {
   if (asset.storageProvider === 'firebase') {
     if (!db || !storage) throw new Error('Firebase SDK not initialized.');
@@ -314,6 +499,36 @@ export async function deleteAsset(asset: ImageAsset): Promise<void> {
     method: 'DELETE',
   });
   if (!response.ok) throw new Error('Failed to delete image.');
+}
+
+export async function exportAssetsAsZip(assets: ImageAsset[]): Promise<string> {
+  if (assets.length === 0) throw new Error('Select at least one image to export.');
+
+  const entries: ZipEntryInput[] = [];
+  for (const asset of assets) {
+    const response = await fetch(asset.downloadUrl);
+    if (!response.ok) {
+      throw new Error(`Failed to fetch ${asset.filename} for ZIP export.`);
+    }
+    const arrayBuf = await response.arrayBuffer();
+    entries.push({
+      name: asset.filename,
+      data: new Uint8Array(arrayBuf),
+      modifiedAt: new Date(asset.createdAt),
+    });
+  }
+
+  const zipBlob = createZipBlob(entries);
+  const archiveName = `lumadrop-export-${new Date().toISOString().slice(0, 10)}.zip`;
+  const url = URL.createObjectURL(zipBlob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = archiveName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return archiveName;
 }
 
 export function computeStatsFromAssets(

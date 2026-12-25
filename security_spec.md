@@ -8,6 +8,7 @@
 4. `createdAt` and `updatedAt` must equal `request.time` on creation, and `createdAt`, `id`, `ownerId`, `storagePath` are immutable on update.
 5. `users/{userId}` documents contain PII (`email`) and may only be read, created, or updated by the owning user (`userId == request.auth.uid`); listing `/users` is denied.
 6. Collection `list` queries on `/images` must be explicitly scoped by `resource.data.ownerId == request.auth.uid`.
+7. `album` must be a non-empty string (`<= 60` chars) and `tags` must be a bounded list (`<= 10` items, each `<= 32` chars).
 
 ## 2. Adversarial Test Payloads ("Dirty Dozen")
 

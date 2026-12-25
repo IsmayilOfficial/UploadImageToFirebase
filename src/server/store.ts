@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DashboardStats, ImageAsset } from '../types/image';
-import { isValidResourceId } from './validation';
+import { isValidResourceId, sanitizeAlbumName, sanitizeTags } from './validation';
 
 const STORE_ROOT = path.resolve('/tmp', 'lumadrop-studio-store');
 const FILES_DIR = path.join(STORE_ROOT, 'files');
@@ -47,7 +47,11 @@ class LocalStudioStore {
           if (item && isValidResourceId(item.id)) {
             const filePath = this.resolveSafeFilePath(item.storagePath);
             if (fs.existsSync(filePath)) {
-              this.images.set(item.id, item);
+              this.images.set(item.id, {
+                ...item,
+                album: sanitizeAlbumName(item.album),
+                tags: sanitizeTags(item.tags),
+              });
             }
           }
         }
@@ -92,7 +96,7 @@ class LocalStudioStore {
 
   public updateImage(
     id: string,
-    patch: { isFavorite?: boolean; filename?: string }
+    patch: { isFavorite?: boolean; filename?: string; album?: string; tags?: string[] }
   ): ImageAsset | null {
     const existing = this.getImage(id);
     if (!existing) return null;
@@ -101,11 +105,45 @@ class LocalStudioStore {
       ...existing,
       isFavorite: typeof patch.isFavorite === 'boolean' ? patch.isFavorite : existing.isFavorite,
       filename: typeof patch.filename === 'string' && patch.filename ? patch.filename : existing.filename,
+      album: typeof patch.album === 'string' ? sanitizeAlbumName(patch.album) : existing.album,
+      tags: Array.isArray(patch.tags) ? sanitizeTags(patch.tags) : existing.tags,
       updatedAt: new Date().toISOString(),
     };
     this.images.set(id, updated);
     this.persistIndex();
     return updated;
+  }
+
+  public batchUpdateImages(
+    ids: string[],
+    patch: { album?: string; addTags?: string[]; isFavorite?: boolean }
+  ): ImageAsset[] {
+    const updatedItems: ImageAsset[] = [];
+    const now = new Date().toISOString();
+    const nextAlbum = typeof patch.album === 'string' ? sanitizeAlbumName(patch.album) : undefined;
+    const tagsToAdd = Array.isArray(patch.addTags) ? sanitizeTags(patch.addTags) : undefined;
+
+    for (const id of ids) {
+      const existing = this.getImage(id);
+      if (!existing) continue;
+      const mergedTags = tagsToAdd
+        ? sanitizeTags([...existing.tags, ...tagsToAdd])
+        : existing.tags;
+      const updated: ImageAsset = {
+        ...existing,
+        album: nextAlbum ?? existing.album,
+        tags: mergedTags,
+        isFavorite: typeof patch.isFavorite === 'boolean' ? patch.isFavorite : existing.isFavorite,
+        updatedAt: now,
+      };
+      this.images.set(id, updated);
+      updatedItems.push(updated);
+    }
+
+    if (updatedItems.length > 0) {
+      this.persistIndex();
+    }
+    return updatedItems;
   }
 
   public deleteImage(id: string): boolean {
@@ -124,6 +162,28 @@ class LocalStudioStore {
     this.images.delete(id);
     this.persistIndex();
     return true;
+  }
+
+  public batchDeleteImages(ids: string[]): number {
+    let deletedCount = 0;
+    for (const id of ids) {
+      const existing = this.getImage(id);
+      if (!existing) continue;
+      try {
+        const filePath = this.resolveSafeFilePath(existing.storagePath);
+        if (fs.existsSync(filePath)) {
+          fs.unlinkSync(filePath);
+        }
+      } catch {
+        // Ignore missing file on disk
+      }
+      this.images.delete(id);
+      deletedCount += 1;
+    }
+    if (deletedCount > 0) {
+      this.persistIndex();
+    }
+    return deletedCount;
   }
 
   public listImages(): ImageAsset[] {

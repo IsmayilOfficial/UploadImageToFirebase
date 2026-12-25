@@ -64,6 +64,16 @@
           "type": "boolean",
           "description": "Whether the user marked this image as a favorite."
         },
+        "album": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Album name grouping the image asset."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 10 short descriptive tags for filtering."
+        },
         "storageProvider": {
           "type": "string",
           "enum": ["firebase"],
@@ -92,6 +102,8 @@
         "storagePath",
         "downloadUrl",
         "isFavorite",
+        "album",
+        "tags",
         "storageProvider",
         "createdAt",
         "updatedAt"

@@ -22,6 +22,12 @@ service cloud.firestore {
       return request.auth != null && request.auth.token.email_verified == true;
     }
 
+    function isValidTags(tags) {
+      return tags is list
+        && tags.size() <= 10
+        && (tags.size() == 0 || (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 32));
+    }
+
     function isValidImageAsset(data) {
       return data.keys().hasAll([
           'id',
@@ -35,6 +41,8 @@ service cloud.firestore {
           'storagePath',
           'downloadUrl',
           'isFavorite',
+          'album',
+          'tags',
           'storageProvider',
           'createdAt',
           'updatedAt'
@@ -51,6 +59,8 @@ service cloud.firestore {
           'storagePath',
           'downloadUrl',
           'isFavorite',
+          'album',
+          'tags',
           'storageProvider',
           'createdAt',
           'updatedAt'
@@ -83,6 +93,10 @@ service cloud.firestore {
         && data.downloadUrl.size() <= 2048
         && data.downloadUrl.matches('^https://.*')
         && data.isFavorite is bool
+        && data.album is string
+        && data.album.size() >= 1
+        && data.album.size() <= 60
+        && isValidTags(data.tags)
         && data.storageProvider == 'firebase'
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -126,6 +140,9 @@ service cloud.firestore {
         && (
           incoming().diff(existing()).affectedKeys().hasOnly(['isFavorite', 'updatedAt'])
           || incoming().diff(existing()).affectedKeys().hasOnly(['filename', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['album', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['tags', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['album', 'tags', 'updatedAt'])
         );
       allow delete: if isSignedIn() && isValidId(imageId) && existing().ownerId == request.auth.uid;
     }
