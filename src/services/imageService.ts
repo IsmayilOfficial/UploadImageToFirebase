@@ -478,6 +478,152 @@ export async function batchDeleteAssets(assets: ImageAsset[]): Promise<void> {
   }
 }
 
+export async function renameOrMergeTagGlobally(
+  assets: ImageAsset[],
+  rawSourceTag: string,
+  rawTargetTag: string
+): Promise<{
+  affectedCount: number;
+  sourceTag: string;
+  targetTag: string;
+  images?: ImageAsset[];
+  stats?: DashboardStats;
+}> {
+  const [sourceTag] = normalizeClientTags([rawSourceTag]);
+  const [targetTag] = normalizeClientTags([rawTargetTag]);
+  if (!sourceTag) throw new Error('Select a valid source tag.');
+  if (!targetTag) throw new Error('Enter a valid target tag name.');
+  if (sourceTag === targetTag) {
+    throw new Error('Target tag must be different from the source tag.');
+  }
+
+  const affectedFirebase = assets.filter(
+    (a) => a.storageProvider === 'firebase' && a.tags.includes(sourceTag)
+  );
+  const hasLocal = assets.some(
+    (a) => a.storageProvider === 'local' && a.tags.includes(sourceTag)
+  );
+
+  let affectedCount = 0;
+
+  if (affectedFirebase.length > 0 && db) {
+    for (let i = 0; i < affectedFirebase.length; i += 450) {
+      const chunk = affectedFirebase.slice(i, i + 450);
+      const batch = writeBatch(db);
+      for (const asset of chunk) {
+        const nextTags = normalizeClientTags(
+          asset.tags.map((t) => (t === sourceTag ? targetTag : t))
+        );
+        batch.update(doc(db, 'images', asset.id), {
+          tags: nextTags,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, 'images');
+      }
+    }
+    affectedCount += affectedFirebase.length;
+  }
+
+  if (hasLocal) {
+    const response = await fetch('/api/tags/manage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'rename', sourceTag, targetTag }),
+    });
+    const payload = (await response.json()) as {
+      affectedCount?: number;
+      images?: ImageAsset[];
+      stats?: DashboardStats;
+      error?: string;
+    };
+    if (!response.ok) {
+      throw new Error(payload.error || 'Failed to rename tag.');
+    }
+    affectedCount += payload.affectedCount ?? 0;
+    return {
+      affectedCount,
+      sourceTag,
+      targetTag,
+      images: payload.images,
+      stats: payload.stats,
+    };
+  }
+
+  return { affectedCount, sourceTag, targetTag };
+}
+
+export async function deleteTagGlobally(
+  assets: ImageAsset[],
+  rawSourceTag: string
+): Promise<{
+  affectedCount: number;
+  sourceTag: string;
+  images?: ImageAsset[];
+  stats?: DashboardStats;
+}> {
+  const [sourceTag] = normalizeClientTags([rawSourceTag]);
+  if (!sourceTag) throw new Error('Select a valid tag to delete.');
+
+  const affectedFirebase = assets.filter(
+    (a) => a.storageProvider === 'firebase' && a.tags.includes(sourceTag)
+  );
+  const hasLocal = assets.some(
+    (a) => a.storageProvider === 'local' && a.tags.includes(sourceTag)
+  );
+
+  let affectedCount = 0;
+
+  if (affectedFirebase.length > 0 && db) {
+    for (let i = 0; i < affectedFirebase.length; i += 450) {
+      const chunk = affectedFirebase.slice(i, i + 450);
+      const batch = writeBatch(db);
+      for (const asset of chunk) {
+        const nextTags = normalizeClientTags(asset.tags.filter((t) => t !== sourceTag));
+        batch.update(doc(db, 'images', asset.id), {
+          tags: nextTags,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, 'images');
+      }
+    }
+    affectedCount += affectedFirebase.length;
+  }
+
+  if (hasLocal) {
+    const response = await fetch('/api/tags/manage', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'delete', sourceTag }),
+    });
+    const payload = (await response.json()) as {
+      affectedCount?: number;
+      images?: ImageAsset[];
+      stats?: DashboardStats;
+      error?: string;
+    };
+    if (!response.ok) {
+      throw new Error(payload.error || 'Failed to delete tag.');
+    }
+    affectedCount += payload.affectedCount ?? 0;
+    return {
+      affectedCount,
+      sourceTag,
+      images: payload.images,
+      stats: payload.stats,
+    };
+  }
+
+  return { affectedCount, sourceTag };
+}
+
 export async function deleteAsset(asset: ImageAsset): Promise<void> {
   if (asset.storageProvider === 'firebase') {
     if (!db || !storage) throw new Error('Firebase SDK not initialized.');

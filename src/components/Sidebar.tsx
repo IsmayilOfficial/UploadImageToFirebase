@@ -9,6 +9,7 @@ import {
   LogIn,
   LogOut,
   Settings,
+  Tag,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ interface SidebarProps {
     library: number;
     recent: number;
     favorites: number;
+    tags: number;
   };
 }
 
@@ -72,6 +74,7 @@ export function Sidebar({
     { id: 'library', label: 'My Library', icon: Images, count: counts.library },
     { id: 'recent', label: 'Recent Uploads', icon: Clock, count: counts.recent },
     { id: 'favorites', label: 'Favorites', icon: FolderHeart, count: counts.favorites },
+    { id: 'tags', label: 'Tags', icon: Tag, count: counts.tags },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 

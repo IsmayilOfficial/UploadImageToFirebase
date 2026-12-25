@@ -134,6 +134,42 @@ export function sanitizeTags(rawTags: unknown): string[] {
   return result;
 }
 
+export function renameTagInList(
+  tags: readonly string[],
+  rawSourceTag: string,
+  rawTargetTag: string
+): { nextTags: string[]; changed: boolean; sourceTag: string; targetTag: string } {
+  const [sourceTag] = sanitizeTags([rawSourceTag]);
+  const [targetTag] = sanitizeTags([rawTargetTag]);
+  if (!sourceTag || !targetTag || sourceTag === targetTag) {
+    return {
+      nextTags: sanitizeTags([...tags]),
+      changed: false,
+      sourceTag: sourceTag ?? '',
+      targetTag: targetTag ?? '',
+    };
+  }
+
+  if (!tags.includes(sourceTag)) {
+    return { nextTags: sanitizeTags([...tags]), changed: false, sourceTag, targetTag };
+  }
+
+  const nextTags = sanitizeTags(tags.map((t) => (t === sourceTag ? targetTag : t)));
+  return { nextTags, changed: true, sourceTag, targetTag };
+}
+
+export function removeTagFromList(
+  tags: readonly string[],
+  rawSourceTag: string
+): { nextTags: string[]; changed: boolean; sourceTag: string } {
+  const [sourceTag] = sanitizeTags([rawSourceTag]);
+  if (!sourceTag || !tags.includes(sourceTag)) {
+    return { nextTags: sanitizeTags([...tags]), changed: false, sourceTag: sourceTag ?? '' };
+  }
+  const nextTags = sanitizeTags(tags.filter((t) => t !== sourceTag));
+  return { nextTags, changed: true, sourceTag };
+}
+
 export interface ValidationInput {
   buffer: Buffer;
   declaredMimeType: string;

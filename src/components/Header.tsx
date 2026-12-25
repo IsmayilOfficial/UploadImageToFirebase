@@ -33,6 +33,7 @@ const VIEW_TITLES: Record<ViewSection, string> = {
   library: 'My Library',
   recent: 'Recent Uploads',
   favorites: 'Favorites',
+  tags: 'Tag Manager',
   settings: 'Studio Settings',
 };
 

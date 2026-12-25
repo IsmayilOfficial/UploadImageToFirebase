@@ -1,7 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DashboardStats, ImageAsset } from '../types/image';
-import { isValidResourceId, sanitizeAlbumName, sanitizeTags } from './validation';
+import {
+  isValidResourceId,
+  removeTagFromList,
+  renameTagInList,
+  sanitizeAlbumName,
+  sanitizeTags,
+} from './validation';
 
 const STORE_ROOT = path.resolve('/tmp', 'lumadrop-studio-store');
 const FILES_DIR = path.join(STORE_ROOT, 'files');
@@ -144,6 +150,57 @@ class LocalStudioStore {
       this.persistIndex();
     }
     return updatedItems;
+  }
+
+  public manageTag(
+    action: 'rename' | 'delete',
+    rawSourceTag: string,
+    rawTargetTag?: string
+  ): { affectedCount: number; images: ImageAsset[] } {
+    const sourceTags = sanitizeTags([rawSourceTag]);
+    if (sourceTags.length === 0) {
+      return { affectedCount: 0, images: this.listImages() };
+    }
+    const sourceTag = sourceTags[0];
+
+    let targetTag = '';
+    if (action === 'rename') {
+      const targetTags = sanitizeTags([rawTargetTag ?? '']);
+      if (targetTags.length === 0) {
+        throw new Error('Target tag name cannot be empty.');
+      }
+      targetTag = targetTags[0];
+      if (targetTag === sourceTag) {
+        return { affectedCount: 0, images: this.listImages() };
+      }
+    }
+
+    let affectedCount = 0;
+    const now = new Date().toISOString();
+
+    for (const [id, existing] of this.images.entries()) {
+      const result =
+        action === 'rename'
+          ? renameTagInList(existing.tags, sourceTag, targetTag)
+          : removeTagFromList(existing.tags, sourceTag);
+      if (!result.changed) continue;
+
+      this.images.set(id, {
+        ...existing,
+        tags: result.nextTags,
+        updatedAt: now,
+      });
+      affectedCount += 1;
+    }
+
+    if (affectedCount > 0) {
+      this.persistIndex();
+    }
+
+    return {
+      affectedCount,
+      images: this.listImages(),
+    };
   }
 
   public deleteImage(id: string): boolean {

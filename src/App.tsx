@@ -18,6 +18,7 @@ import { StatsGrid } from './features/dashboard/StatsGrid';
 import { ImageGallery } from './features/gallery/ImageGallery';
 import { ImagePreviewModal } from './features/gallery/ImagePreviewModal';
 import { SettingsView } from './features/settings/SettingsView';
+import { TagsView } from './features/tags/TagsView';
 import { UploadWorkspace } from './features/upload/UploadWorkspace';
 import {
   auth,
@@ -36,11 +37,13 @@ import {
   batchSetAlbum,
   computeStatsFromAssets,
   deleteAsset,
+  deleteTagGlobally,
   exportAssetsAsZip,
   fetchLocalLibrary,
   normalizeClientAlbum,
   normalizeClientTags,
   renameAsset,
+  renameOrMergeTagGlobally,
   toggleFavoriteAsset,
   updateAssetOrganization,
   uploadToFirebaseCloud,
@@ -121,6 +124,10 @@ function StudioApp() {
 
   const [selectedImage, setSelectedImage] = useState<ImageAsset | null>(null);
   const [pendingDelete, setPendingDelete] = useState<ImageAsset | null>(null);
+  const [pendingDeleteTag, setPendingDeleteTag] = useState<{
+    tag: string;
+    count: number;
+  } | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -721,7 +728,71 @@ function StudioApp() {
     }
   }, [selectedAssets, pushToast]);
 
+  const handleRenameOrMergeTag = useCallback(
+    async (sourceTag: string, targetTag: string) => {
+      try {
+        const res = await renameOrMergeTagGlobally(activeImages, sourceTag, targetTag);
+        if (res.images) setLocalImages(res.images);
+        if (res.stats) setLocalStats(res.stats);
+        if (tagFilter === res.sourceTag) {
+          setTagFilter(res.targetTag);
+        }
+        const existedBefore = activeImages.some((img) => img.tags.includes(res.targetTag));
+        const verb = existedBefore ? 'Merged' : 'Renamed';
+        pushToast(
+          'success',
+          `${verb} #${res.sourceTag} → #${res.targetTag}`,
+          `Updated ${res.affectedCount} image(s)`
+        );
+        pushNotification(
+          'info',
+          `${verb} tag #${res.sourceTag}`,
+          `Updated ${res.affectedCount} image(s) to #${res.targetTag}`
+        );
+      } catch (error) {
+        pushToast(
+          'error',
+          'Tag update failed',
+          error instanceof Error ? error.message : 'Unable to update tag'
+        );
+      }
+    },
+    [activeImages, tagFilter, pushToast, pushNotification]
+  );
+
   const handleConfirmDelete = useCallback(async () => {
+    if (pendingDeleteTag) {
+      setDeleting(true);
+      try {
+        const res = await deleteTagGlobally(activeImages, pendingDeleteTag.tag);
+        if (res.images) setLocalImages(res.images);
+        if (res.stats) setLocalStats(res.stats);
+        if (tagFilter === res.sourceTag) {
+          setTagFilter(null);
+        }
+        pushToast(
+          'success',
+          `Deleted tag #${res.sourceTag}`,
+          `Removed from ${res.affectedCount} image(s)`
+        );
+        pushNotification(
+          'info',
+          `Deleted tag #${res.sourceTag}`,
+          `Removed from ${res.affectedCount} image(s)`
+        );
+        setPendingDeleteTag(null);
+      } catch (error) {
+        pushToast(
+          'error',
+          'Failed to delete tag',
+          error instanceof Error ? error.message : 'Unable to remove tag'
+        );
+      } finally {
+        setDeleting(false);
+      }
+      return;
+    }
+
     if (pendingBatchDelete) {
       setDeleting(true);
       try {
@@ -790,6 +861,9 @@ function StudioApp() {
       setDeleting(false);
     }
   }, [
+    pendingDeleteTag,
+    activeImages,
+    tagFilter,
     pendingBatchDelete,
     selectedAssets,
     pendingDelete,
@@ -800,6 +874,14 @@ function StudioApp() {
   ]);
 
   const recentThreshold = Date.now() - 24 * 60 * 60 * 1000;
+  const uniqueTagsCount = useMemo(() => {
+    const tagSet = new Set<string>();
+    for (const img of activeImages) {
+      for (const t of img.tags) tagSet.add(t);
+    }
+    return tagSet.size;
+  }, [activeImages]);
+
   const counts = useMemo(
     () => ({
       library: activeImages.length,
@@ -807,8 +889,9 @@ function StudioApp() {
         (img) => new Date(img.createdAt).getTime() >= recentThreshold
       ).length,
       favorites: activeImages.filter((img) => img.isFavorite).length,
+      tags: uniqueTagsCount,
     }),
-    [activeImages, recentThreshold]
+    [activeImages, recentThreshold, uniqueTagsCount]
   );
 
   const filteredImages = useMemo(() => {
@@ -1061,6 +1144,7 @@ function StudioApp() {
               onDownloadImage={handleDownload}
               onRequestDelete={setPendingDelete}
               onGoToUpload={() => setActiveView('upload')}
+              onManageTags={() => setActiveView('tags')}
               emptyTitle={
                 activeView === 'favorites'
                   ? 'No favorite images yet'
@@ -1073,6 +1157,21 @@ function StudioApp() {
                   ? 'Mark images with the heart action in your library to pin them here.'
                   : 'Upload new images or clear your active search, album, tag, and format filters.'
               }
+            />
+          )}
+
+          {activeView === 'tags' && (
+            <TagsView
+              images={activeImages}
+              loading={activeLoading}
+              onRenameOrMergeTag={handleRenameOrMergeTag}
+              onRequestDeleteTag={(tag, count) => setPendingDeleteTag({ tag, count })}
+              onOpenTagInLibrary={(tag) => {
+                setTagFilter(tag);
+                setAlbumFilter('all');
+                setActiveView('library');
+              }}
+              onGoToLibrary={() => setActiveView('library')}
             />
           )}
 
@@ -1113,14 +1212,18 @@ function StudioApp() {
       />
 
       <ConfirmDialog
-        open={Boolean(pendingDelete) || pendingBatchDelete}
+        open={Boolean(pendingDelete) || pendingBatchDelete || Boolean(pendingDeleteTag)}
         title={
-          pendingBatchDelete
+          pendingDeleteTag
+            ? `Delete tag #${pendingDeleteTag.tag}?`
+            : pendingBatchDelete
             ? `Delete ${selectedAssets.length} selected image(s)?`
             : 'Delete image?'
         }
         description={
-          pendingBatchDelete
+          pendingDeleteTag
+            ? `Remove #${pendingDeleteTag.tag} from ${pendingDeleteTag.count} image(s) in your library? All image files will remain untouched.`
+            : pendingBatchDelete
             ? `Permanently delete ${selectedAssets.length} selected image(s)? This action cannot be undone.`
             : pendingDelete
             ? `Permanently delete "${pendingDelete.filename}" from ${
@@ -1130,12 +1233,19 @@ function StudioApp() {
               }? This action cannot be undone.`
             : ''
         }
-        confirmLabel={pendingBatchDelete ? `Delete ${selectedAssets.length}` : 'Delete image'}
+        confirmLabel={
+          pendingDeleteTag
+            ? 'Delete tag'
+            : pendingBatchDelete
+            ? `Delete ${selectedAssets.length}`
+            : 'Delete image'
+        }
         isBusy={deleting}
         onConfirm={handleConfirmDelete}
         onCancel={() => {
           setPendingDelete(null);
           setPendingBatchDelete(false);
+          setPendingDeleteTag(null);
         }}
       />
 

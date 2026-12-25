@@ -350,6 +350,51 @@ async function startServer() {
     res.status(400).json({ error: `Unsupported batch action "${action}".` });
   });
 
+  // Global tag management (rename, merge, delete across Local Studio library)
+  app.post('/api/tags/manage', express.json({ limit: '16kb' }), (req, res) => {
+    const body = req.body as {
+      action?: unknown;
+      sourceTag?: unknown;
+      targetTag?: unknown;
+    };
+
+    const action = typeof body?.action === 'string' ? body.action : '';
+    if (action !== 'rename' && action !== 'delete') {
+      res.status(400).json({ error: `Unsupported tag action "${action}".` });
+      return;
+    }
+
+    const sourceList = sanitizeTags(typeof body?.sourceTag === 'string' ? [body.sourceTag] : []);
+    if (sourceList.length === 0) {
+      res.status(400).json({ error: 'Provide a valid source tag.' });
+      return;
+    }
+    const sourceTag = sourceList[0];
+
+    let targetTag: string | undefined;
+    if (action === 'rename') {
+      const targetList = sanitizeTags(typeof body?.targetTag === 'string' ? [body.targetTag] : []);
+      if (targetList.length === 0) {
+        res.status(400).json({ error: 'Provide a valid target tag name.' });
+        return;
+      }
+      targetTag = targetList[0];
+      if (targetTag === sourceTag) {
+        res.status(400).json({ error: 'Target tag must differ from the source tag.' });
+        return;
+      }
+    }
+
+    const result = localStudioStore.manageTag(action, sourceTag, targetTag);
+    res.json({
+      affectedCount: result.affectedCount,
+      images: result.images,
+      stats: localStudioStore.getStats(),
+      sourceTag,
+      ...(targetTag ? { targetTag } : {}),
+    });
+  });
+
   // Delete image
   app.delete('/api/images/:id', (req, res) => {
     const id = req.params.id;

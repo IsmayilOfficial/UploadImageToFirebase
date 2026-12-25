@@ -72,6 +72,7 @@ export type ViewSection =
   | 'library'
   | 'recent'
   | 'favorites'
+  | 'tags'
   | 'settings';
 
 export type LayoutMode = 'grid' | 'list';

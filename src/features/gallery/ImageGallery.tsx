@@ -56,6 +56,7 @@ interface ImageGalleryProps {
   onDownloadImage: (asset: ImageAsset) => void;
   onRequestDelete: (asset: ImageAsset) => void;
   onGoToUpload: () => void;
+  onManageTags?: () => void;
   emptyTitle?: string;
   emptyDescription?: string;
   hideToolbar?: boolean;
@@ -101,6 +102,7 @@ export function ImageGallery({
   onDownloadImage,
   onRequestDelete,
   onGoToUpload,
+  onManageTags,
   emptyTitle = 'No images in your library yet',
   emptyDescription = 'Upload JPEG, PNG, WebP, GIF, or AVIF assets to start managing your cloud studio library.',
   hideToolbar = false,
@@ -204,6 +206,17 @@ export function ImageGallery({
                 </option>
               ))}
             </select>
+
+            {onManageTags && (
+              <button
+                type="button"
+                onClick={onManageTags}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-[#222634] bg-white dark:bg-[#11131A] text-slate-700 dark:text-slate-200 hover:border-violet-500/50 hover:text-violet-600 dark:hover:text-violet-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Tag className="w-3.5 h-3.5 text-sky-500" />
+                Manage Tags
+              </button>
+            )}
 
             {/* Sort Select */}
             <select

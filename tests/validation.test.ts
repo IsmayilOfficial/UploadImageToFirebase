@@ -5,6 +5,8 @@ import {
   MAX_FILE_SIZE_BYTES,
   detectImageFormatFromBuffer,
   isValidResourceId,
+  removeTagFromList,
+  renameTagInList,
   sanitizeAlbumName,
   sanitizeFilename,
   sanitizeTags,
@@ -108,6 +110,26 @@ test('sanitizeTags deduplicates, lowercases, strips # prefixes, and caps at 10 t
   ]);
   assert.deepEqual(tags, ['camera', 'studio-shot', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 't10']);
   assert.deepEqual(sanitizeTags('#Hero, DARK, #hero'), ['hero', 'dark']);
+});
+
+test('renameTagInList and removeTagFromList rename, merge-deduplicate, and delete tags safely', () => {
+  const renamed = renameTagInList(['camera', 'dark'], 'camera', '#Studio Gear');
+  assert.equal(renamed.changed, true);
+  assert.deepEqual(renamed.nextTags, ['studio-gear', 'dark']);
+
+  // Merging when target already exists deduplicates without leaving duplicates
+  const merged = renameTagInList(['camera', 'featured', 'dark'], 'camera', 'featured');
+  assert.equal(merged.changed, true);
+  assert.deepEqual(merged.nextTags, ['featured', 'dark']);
+
+  // Unrelated tag list stays unchanged
+  const untouched = renameTagInList(['portrait'], 'camera', 'gear');
+  assert.equal(untouched.changed, false);
+  assert.deepEqual(untouched.nextTags, ['portrait']);
+
+  const removed = removeTagFromList(['camera', 'dark'], 'camera');
+  assert.equal(removed.changed, true);
+  assert.deepEqual(removed.nextTags, ['dark']);
 });
 
 test('crc32 and createZipBytes produce a valid ZIP archive with deduplicated filenames', () => {

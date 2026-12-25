@@ -118,6 +118,7 @@ flowchart LR
 │   │   ├── dashboard/            # StatsGrid (real backend/Firestore metrics)
 │   │   ├── gallery/              # ImageGallery (grid/list) & ImagePreviewModal
 │   │   ├── settings/             # Storage destination switcher & Firebase status panel
+│   │   ├── tags/                 # Tag Manager (global rename, merge, delete across library)
 │   │   └── upload/               # UploadWorkspace (dropzone, paste, queue, progress, retry)
 │   ├── lib/
 │   │   ├── firebase.ts           # Firebase App, Auth, Firestore, Storage & error handling
@@ -255,6 +256,7 @@ All API endpoints are served by `server.ts` on port `3000`:
 | `GET` | `/api/images/:id/file` | Streams image bytes with `X-Content-Type-Options: nosniff`; pass `?download=1` for `Content-Disposition: attachment` |
 | `PATCH` | `/api/images/:id` | Updates `isFavorite`, sanitized `filename`, `album`, or `tags` |
 | `POST` | `/api/images/batch` | Runs bulk `set-album`, `add-tags`, `favorite`, or `delete` across up to 100 IDs |
+| `POST` | `/api/tags/manage` | Renames, merges, or deletes a tag globally across all stored Local Studio assets |
 | `DELETE` | `/api/images/:id` | Removes image metadata and file from disk |
 
 ---
